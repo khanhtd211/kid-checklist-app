@@ -465,8 +465,31 @@ function calcTodoStreak(){
 // thì dừng luôn (không cần freeze thêm); ngày bị bỏ lỡ (false) thì dùng 1 freeze
 // nếu còn, hết freeze thì dừng (chuỗi sẽ đứt tại đó). Idempotent nhờ frozenDays
 // đánh dấu — gọi lại nhiều lần trong ngày không bị trừ thêm.
+// Tính lại 3 ngày gần nhất (kể cả hôm nay) khi to-do bị xoá sau khi ngày đã chốt
+// "chưa xong": nếu với danh sách còn lại ngày đó thực ra đã xong hết thì nâng lên
+// true (không bao giờ hạ xuống), và hoàn lại ❄️ nếu đã lỡ dùng cho ngày đó.
+function relockRecentTodoDays(){
+  const p = activeProfile();
+  if(!p || !p.todoCompleteDays) return false;
+  let changed = false;
+  for(let i=0; i<=2; i++){
+    const key = toKey(addDays(todayDate(), -i));
+    if(p.todoCompleteDays[key] !== false || isDayOff(key)) continue;
+    const list = todosForDate(dateFromKey(key));
+    if(list.length === 0 || !list.every(t=>isTodoDone(key, t.id))) continue;
+    p.todoCompleteDays[key] = true;
+    if(p.frozenDays && p.frozenDays[key]){
+      delete p.frozenDays[key];
+      p.streakFreezes = (p.streakFreezes || 0) + 1;
+    }
+    changed = true;
+  }
+  if(changed) saveAppData();
+  return changed;
+}
 function applyStreakFreezes(){
   const p = activeProfile();
+  relockRecentTodoDays();
   if(!p || !p.streakFreezes) return false;
   p.frozenDays = p.frozenDays || {};
   let d = addDays(todayDate(), -1);
@@ -2283,6 +2306,7 @@ function deleteTodoItem(id){
   if(!confirm('Xoá việc to-do này?')) return;
   const p = activeProfile();
   p.todos = p.todos.filter(t=>t.id!==id);
+  relockRecentTodoDays();
   saveAppData(); renderAll();
 }
 
