@@ -168,14 +168,16 @@ function defaultAppData(){
 }
 
 function loadAppData(){
+  // Bản chính thiếu/hỏng thì lấy "bản gốc" đồng bộ gần nhất. Tuyệt đối không quay về dữ
+  // liệu mặc định khi máy vẫn còn bản gốc: phép gộp sẽ hiểu là máy này đã XOÁ hết mọi
+  // thứ rồi xoá luôn trên mây. (Ghi thẳng tên key vì SYNC_BASE_KEY khai báo ở cuối file.)
+  for(const key of [STORAGE_KEY, 'kidChecklistSyncBase_v1']){
+    try{
+      const parsed = JSON.parse(localStorage.getItem(key));
+      if(parsed && Array.isArray(parsed.profiles) && parsed.profiles.length) return parsed;
+    }catch(e){}
+  }
   try{
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if(raw){
-      const parsed = JSON.parse(raw);
-      if(parsed && Array.isArray(parsed.profiles) && parsed.profiles.length){
-        return parsed;
-      }
-    }
     // Migrate from old single-profile schema if present
     const legacyRaw = localStorage.getItem(LEGACY_KEY);
     if(legacyRaw){
@@ -199,8 +201,24 @@ function loadAppData(){
   }catch(e){ return defaultAppData(); }
 }
 
+// Chuỗi dữ liệu gần nhất mà tab này đã đọc/ghi ở localStorage — khác đi nghĩa là tab
+// khác vừa lưu, xem reloadIfStorageChanged().
+let lastStoredRaw = null;
+// Ghi dữ liệu TRƯỚC, bản gốc đồng bộ SAU, và luôn ghi theo cặp: nếu bản gốc mới hơn dữ
+// liệu thì phép gộp tưởng máy này đã xoá các tick mới rồi xoá thật trên mây.
+function persistAppData(){
+  const raw = JSON.stringify(appData);
+  try{
+    localStorage.setItem(STORAGE_KEY, raw);
+    lastStoredRaw = raw;
+    if(syncBaseRaw && localStorage.getItem(SYNC_BASE_KEY) !== syncBaseRaw) localStorage.setItem(SYNC_BASE_KEY, syncBaseRaw);
+  }catch(err){
+    console.error('Lưu trên máy lỗi', err); // vẫn đi tiếp để còn đẩy được lên mây
+    noteSyncDiag({}, { where: 'save', err });
+  }
+}
 function saveAppData(){
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+  persistAppData();
   if(getSyncCode()) schedulePush();
 }
 
@@ -279,6 +297,7 @@ const startupStarReconcileResult = reconcileTodayStar();
 // (kể cả DOMContentLoaded không được đăng ký, app không hiện được gì). Đồng bộ
 // lên mây (nếu có bật) sẽ tự chạy ở lần saveAppData() kế tiếp bình thường.
 if(startupStarReconcileResult) localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+lastStoredRaw = localStorage.getItem(STORAGE_KEY);
 
 function getProfile(id){ return appData.profiles.find(p=>p.id===id); }
 function activeProfile(){ return getProfile(appData.activeProfileId) || appData.profiles[0]; }
@@ -301,10 +320,10 @@ function fmtHuman(d){
 function monthKeyOf(dateKey){ return (dateKey||'').slice(0,7); } // 'YYYY-MM-DD' -> 'YYYY-MM'
 
 /* ---------- Core logic (scoped to active profile) ---------- */
-function tasksForDate(d){
+function tasksForDate(d, p = activeProfile()){
   const wd = weekdayOf(d);
   const key = toKey(d);
-  return activeProfile().tasks.filter(t => t.onceDate ? t.onceDate === key : t.days.includes(wd));
+  return (p.tasks || []).filter(t => t.onceDate ? t.onceDate === key : t.days.includes(wd));
 }
 function taskScheduleLabel(t){
   if(t.onceDate) return `📅 ${fmtDateShort(t.onceDate)}`;
@@ -361,10 +380,10 @@ function todoScheduleLabel(t){
   if(t.onceDate) return `📅 ${fmtDateShort(t.onceDate)}`;
   return t.days.length===7 ? 'Hàng ngày' : t.days.map(d=>DAY_NAMES[d]).join(', ');
 }
-function todosForDate(d){
+function todosForDate(d, p = activeProfile()){
   const wd = weekdayOf(d);
   const key = toKey(d);
-  return activeProfile().todos.filter(t => {
+  return (p.todos || []).filter(t => {
     // Việc to-do mới thêm chỉ áp dụng TỪ ngày được thêm trở đi, không tính ngược về
     // quá khứ — nếu không, các ngày cũ (trước khi việc này tồn tại) sẽ bị coi là
     // "chưa xong hết" một cách sai lệch (vì chưa có log cho việc mới), làm giảm
@@ -385,6 +404,7 @@ function setTodoDone(dateKey, todoId, val){
   else delete p.todoLogs[dateKey][todoId];
 }
 function toggleTodo(todoId){
+  if(checkDayRollover()) return; // màn hình còn hiện ngày hôm qua -> vẽ lại, không tick nhầm ngày
   const key = todayKey();
   if(isDayOff(key)) return; // ngày nghỉ: không cho tick (UI cũng đã ẩn checkbox)
   const wasDone = isTodoDone(key, todoId);
@@ -448,15 +468,50 @@ function calcTodoStreak(){
   if(!todayComplete) d = addDays(d, -1);
 
   let streak = 0;
+  // Đang chờ dữ liệu từ mây (hoặc mất mạng) nên chưa dùng ❄️ thật: tạm tính như đã dùng
+  // để chuỗi ngày không hiện về 0 rồi nhảy lại.
+  let pendingFreezes = canUseFreezes() ? 0 : (activeProfile().streakFreezes || 0);
   for(let i=0; i<1000; i++){
     const key = toKey(d);
     const status = isTodoDayComplete(key);
     if(status === null){ d = addDays(d, -1); continue; } // ngày đó không có to-do nào — bỏ qua, không phá chuỗi
-    if(!status) break;
+    if(!status){
+      if(pendingFreezes <= 0 || key === key0) break;
+      pendingFreezes--; d = addDays(d, -1); continue;
+    }
+    if(key !== key0) pendingFreezes = 0; // ❄️ chỉ cứu các ngày lỡ liền trước hôm nay
     streak++;
     d = addDays(d, -1);
   }
   return streak;
+}
+// Sửa lại các ngày bị ghi nhận sai, chỉ theo hướng có lợi cho bé:
+// 1) 3 ngày gần nhất (kể cả hôm nay) đã chốt "chưa xong" nhưng với danh sách hiện tại
+//    thực ra đã xong hết (VD to-do bị xoá sau khi chốt) -> nâng lên true.
+// 2) Ngày đã dùng ❄️ mà thật ra đã xong hết -> hoàn lại ❄️. Fix bug thật 23/12: Nhộng
+//    làm hết to-do nhưng máy khác mở app khi chưa nhận được tick nên trừ ❄️ oan.
+function relockRecentTodoDays(){
+  const p = activeProfile();
+  if(!p || !p.todoCompleteDays) return false;
+  const frozen = p.frozenDays || {};
+  let changed = false;
+  for(let i=0; i<=2; i++){
+    const key = toKey(addDays(todayDate(), -i));
+    if(p.todoCompleteDays[key] === true || isDayOff(key)) continue;
+    if(p.todoCompleteDays[key] === undefined && !frozen[key]) continue;
+    const list = todosForDate(dateFromKey(key));
+    if(list.length === 0 || !list.every(t=>isTodoDone(key, t.id))) continue;
+    p.todoCompleteDays[key] = true;
+    changed = true;
+  }
+  Object.keys(frozen).forEach(key=>{
+    if(p.todoCompleteDays[key] !== true) return;
+    delete frozen[key];
+    p.streakFreezes = (p.streakFreezes || 0) + 1;
+    changed = true;
+  });
+  if(changed) saveAppData();
+  return changed;
 }
 // Tự động dùng ❄️ Đóng băng streak cho các ngày gần đây nhất bị bỏ lỡ (chưa hoàn
 // thành hết to-do), miễn còn vật phẩm — mô phỏng cơ chế "streak freeze" của
@@ -465,32 +520,12 @@ function calcTodoStreak(){
 // thì dừng luôn (không cần freeze thêm); ngày bị bỏ lỡ (false) thì dùng 1 freeze
 // nếu còn, hết freeze thì dừng (chuỗi sẽ đứt tại đó). Idempotent nhờ frozenDays
 // đánh dấu — gọi lại nhiều lần trong ngày không bị trừ thêm.
-// Tính lại 3 ngày gần nhất (kể cả hôm nay) khi to-do bị xoá sau khi ngày đã chốt
-// "chưa xong": nếu với danh sách còn lại ngày đó thực ra đã xong hết thì nâng lên
-// true (không bao giờ hạ xuống), và hoàn lại ❄️ nếu đã lỡ dùng cho ngày đó.
-function relockRecentTodoDays(){
-  const p = activeProfile();
-  if(!p || !p.todoCompleteDays) return false;
-  let changed = false;
-  for(let i=0; i<=2; i++){
-    const key = toKey(addDays(todayDate(), -i));
-    if(p.todoCompleteDays[key] !== false || isDayOff(key)) continue;
-    const list = todosForDate(dateFromKey(key));
-    if(list.length === 0 || !list.every(t=>isTodoDone(key, t.id))) continue;
-    p.todoCompleteDays[key] = true;
-    if(p.frozenDays && p.frozenDays[key]){
-      delete p.frozenDays[key];
-      p.streakFreezes = (p.streakFreezes || 0) + 1;
-    }
-    changed = true;
-  }
-  if(changed) saveAppData();
-  return changed;
-}
+// Khi có bật đồng bộ: CHỈ dùng sau khi đã nhận dữ liệu mới nhất từ mây (syncFresh) —
+// máy lâu chưa mở chưa biết hôm qua bé đã tick ở máy khác.
 function applyStreakFreezes(){
   const p = activeProfile();
   relockRecentTodoDays();
-  if(!p || !p.streakFreezes) return false;
+  if(!p || !p.streakFreezes || !canUseFreezes()) return false;
   p.frozenDays = p.frozenDays || {};
   let d = addDays(todayDate(), -1);
   let usedAny = false;
@@ -620,6 +655,7 @@ function reconcileTodayStar(){
 }
 
 function toggleTask(taskId){
+  if(checkDayRollover()) return;
   const key = todayKey();
   if(isDayOff(key)) return; // ngày nghỉ: không cho tick, không tính sao (UI cũng đã ẩn checkbox)
   const wasDone = isDone(key, taskId);
@@ -1625,6 +1661,7 @@ function importDataFile(file){
     if(!appData.activeProfileId || !getProfile(appData.activeProfileId)){
       appData.activeProfileId = appData.profiles[0].id;
     }
+    normalizeAppData();
     saveAppData();
     renderAll();
     alert('Đã nhập dữ liệu thành công!');
@@ -2539,12 +2576,38 @@ let syncPushing = false, syncPushAgain = false, syncRetryTimer = null, syncListe
 function getSyncCode(){ return localStorage.getItem(SYNC_CODE_KEY) || null; }
 function setSyncCode(code){ localStorage.setItem(SYNC_CODE_KEY, code); }
 function clearSyncCode(){ localStorage.removeItem(SYNC_CODE_KEY); }
+// Bản gốc giữ trong bộ nhớ, đi đôi với appData của ĐÚNG tab này (không đọc lại từ
+// localStorage mỗi lần): tab khác có thể đã ghi bản gốc mới trong khi appData ở đây còn cũ.
+let syncBaseRaw = localStorage.getItem(SYNC_BASE_KEY);
 function getSyncBase(){
-  try{ const raw = localStorage.getItem(SYNC_BASE_KEY); return raw ? JSON.parse(raw) : null; }
+  try{ return syncBaseRaw ? JSON.parse(syncBaseRaw) : null; }
   catch(e){ return null; }
 }
-function setSyncBase(data){ localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(data)); }
-function clearSyncBase(){ localStorage.removeItem(SYNC_BASE_KEY); }
+function setSyncBase(data){ syncBaseRaw = JSON.stringify(data); localStorage.setItem(SYNC_BASE_KEY, syncBaseRaw); }
+function clearSyncBase(){ syncBaseRaw = null; localStorage.removeItem(SYNC_BASE_KEY); }
+// Tab khác cùng trình duyệt vừa lưu -> nạp lại cả dữ liệu lẫn bản gốc.
+function reloadIfStorageChanged(){
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if(!raw) return false;
+  if(raw === lastStoredRaw){
+    if(getSyncCode()) syncBaseRaw = localStorage.getItem(SYNC_BASE_KEY) || syncBaseRaw;
+    return false;
+  }
+  try{
+    const next = JSON.parse(raw);
+    if(!next || !Array.isArray(next.profiles) || !next.profiles.length) return false;
+    const keepActive = appData && appData.activeProfileId;
+    appData = next;
+    if(keepActive && appData.profiles.some(p=>p.id===keepActive)) appData.activeProfileId = keepActive;
+    lastStoredRaw = raw;
+    syncBaseRaw = localStorage.getItem(SYNC_BASE_KEY);
+    normalizeAppData();
+    return true;
+  }catch(e){ return false; }
+}
+// true khi đã nhận bản mới nhất TỪ MÁY CHỦ kể từ lần mở app/mở lại từ nền gần nhất.
+let syncFresh = false;
+function canUseFreezes(){ return !getSyncCode() || syncFresh; }
 // Log chẩn đoán đồng bộ — CHẠY NGẦM, KHÔNG hiện ra giao diện (user không muốn thấy).
 // Mỗi máy tự ghi tình trạng của mình, rồi gửi KÈM trong lần đẩy dữ liệu bình thường
 // (không tốn thêm lượt ghi Firebase) vào field syncLog.<deviceId> của document gia
@@ -2644,6 +2707,36 @@ function mergeIdArrays(base, local, remote){
   return out;
 }
 
+// Chốt lại ngày mà 2 máy ghi khác nhau: mỗi máy tick 1 nửa thì cả 2 đều chốt "chưa xong"
+// và không máy nào cộng sao, dù gộp lại là đã xong hết. Gọi TRƯỚC khi tính lại số sao.
+function settleMergedDays(p, lp, rp){
+  const has = (big, small) => Object.keys(small).every(k=>big[k]);
+  const same = (a, b) => has(a, b) && has(b, a);
+  const at = (o, f, key) => (o[f] && o[f][key]) || {};
+  const allDone = (list, log) => list.length > 0 && list.every(t=>log[t.id]);
+  p.todoCompleteDays = p.todoCompleteDays || {};
+  new Set([...Object.keys(lp.todoLogs||{}), ...Object.keys(rp.todoLogs||{})]).forEach(key=>{
+    const l = at(lp,'todoLogs',key), r = at(rp,'todoLogs',key), m = at(p,'todoLogs',key);
+    const lDone = (lp.todoCompleteDays||{})[key], rDone = (rp.todoCompleteDays||{})[key];
+    if(same(l, r) && lDone === rDone) return;
+    const combined = !same(m, l) && !same(m, r);
+    const computed = allDone(todosForDate(dateFromKey(key), p), m);
+    if(key === todayKey()){ if(combined || lDone !== rDone) p.todoCompleteDays[key] = computed; return; }
+    if((lDone === true && has(m, l)) || (rDone === true && has(m, r))) p.todoCompleteDays[key] = true;
+    else if(combined) p.todoCompleteDays[key] = computed;
+  });
+  p.starDays = p.starDays || {};
+  new Set([...Object.keys(lp.logs||{}), ...Object.keys(rp.logs||{})]).forEach(key=>{
+    const m = at(p,'logs',key);
+    if(same(m, at(lp,'logs',key)) || same(m, at(rp,'logs',key))) return;
+    if(p.starDays[key] || (p.dayOffDates||{})[key] || !allDone(tasksForDate(dateFromKey(key), p), m)) return;
+    p.starDays[key] = true;
+    // id cố định theo ngày để 2 máy cùng chấm thì vẫn chỉ là 1 dòng
+    addStarHistory(p, { id:'hc_'+key, type:'complete', dateKey:key, amount:1, reason:'Hoàn thành hết việc trong ngày', emoji:'✅' });
+  });
+  p.todoBadges = [...new Set([...(lp.todoBadges||[]), ...(rp.todoBadges||[])])].sort((a,b)=>a-b);
+}
+
 // Gộp toàn bộ appData + sửa lại các con số "đếm" (sao, ❄️) cho khớp: không gộp
 // kiểu "lấy số của 1 bên" vì 2 máy có thể cùng cộng/trừ — tính lại từ lịch sử sao
 // và frozenDays (mỗi lần cộng/trừ sao đều có 1 dòng starHistory tương ứng).
@@ -2653,6 +2746,8 @@ function mergeAppData(base, local, remote){
   (merged.profiles || []).forEach(p=>{
     const ref = findP(base, p.id) || findP(remote, p.id);
     p.starHistory = Array.isArray(p.starHistory) ? p.starHistory : [];
+    const lp = findP(local, p.id), rp = findP(remote, p.id);
+    if(lp && rp) settleMergedDays(p, lp, rp);
     // 2 máy cùng chấm sao "hoàn thành" cho 1 ngày -> chỉ giữ 1 dòng
     const seenDays = new Set();
     p.starHistory = p.starHistory.filter(h=>{
@@ -2689,15 +2784,42 @@ function genSyncCode(){
   return s;
 }
 
+// KHÔNG bật cache offline của Firestore (enablePersistence): app đã tự lưu ở localStorage
+// và tự gộp, còn cache đó từng trả về bản cũ (bug 25/11) và hay hỏng khi iOS cho app ngủ.
 function initFirebase(){
-  if(fbApp) return true;
-  if(typeof firebase === 'undefined') return false;
+  if(fbDb) return true;
+  if(typeof firebase === 'undefined' || typeof firebase.firestore !== 'function') return false;
   try{
-    fbApp = firebase.initializeApp(FIREBASE_CONFIG);
+    fbApp = fbApp || firebase.initializeApp(FIREBASE_CONFIG);
     fbDb = firebase.firestore();
-    try{ fbDb.enablePersistence({ synchronizeTabs: true }); }catch(e){ /* nhiều tab hoặc trình duyệt không hỗ trợ — bỏ qua */ }
     return true;
   }catch(e){ console.error('Firebase init lỗi', e); return false; }
+}
+// Mở app lúc mạng chưa kịp có thì thẻ <script> Firebase trong index.html tải hỏng, trước
+// đây cả phiên đó không đồng bộ gì. Tải lại rồi bắt đầu đồng bộ như bình thường.
+let fbLoading = false, fbLoadRetryTimer = null;
+function loadFirebaseScript(name){
+  return new Promise((resolve, reject)=>{
+    const el = document.createElement('script');
+    el.src = `https://www.gstatic.com/firebasejs/10.14.1/firebase-${name}-compat.js`;
+    el.onload = resolve;
+    el.onerror = ()=>{ el.remove(); reject(new Error('Không tải được firebase-' + name)); };
+    document.head.appendChild(el);
+  });
+}
+async function startSync(){
+  if(!getSyncCode() || fbLoading) return;
+  if(initFirebase()){ startSyncListener(); return; }
+  fbLoading = true;
+  clearTimeout(fbLoadRetryTimer);
+  try{
+    if(typeof firebase === 'undefined') await loadFirebaseScript('app');
+    if(typeof firebase.firestore !== 'function') await loadFirebaseScript('firestore');
+    if(typeof firebase.messaging !== 'function') await loadFirebaseScript('messaging').catch(()=>{});
+  }catch(err){ noteSyncDiag({}, { where: 'sdk', err }); }
+  fbLoading = false;
+  if(initFirebase()){ startSyncListener(); schedulePush(); }
+  else fbLoadRetryTimer = setTimeout(startSync, 15000);
 }
 
 function syncDocRef(){
@@ -2715,13 +2837,20 @@ function pushToCloud(){
   const ref = syncDocRef();
   if(!ref) return;
   if(syncPushing){ syncPushAgain = true; return; }
+  reloadIfStorageChanged();
   if(!hasUnsyncedChanges()) return;
   syncPushing = true;
+  const run = ++syncPushRun;
   clearTimeout(syncRetryTimer);
+  // iOS cho app ngủ giữa chừng thì lần đẩy có thể treo mãi không báo xong/lỗi, chặn mọi
+  // lần đẩy sau -> quá 20s thì bỏ và đẩy lại. Đẩy trùng không sao vì luôn gộp.
+  clearTimeout(syncPushWatchdog);
+  syncPushWatchdog = setTimeout(()=>{ if(run === syncPushRun){ abortStuckPush(); schedulePush(); } }, 20000);
   const localAtPush = cloneJson(appData);
   const base = getSyncBase();
   let pushed = null;
   fbDb.runTransaction(tx => tx.get(ref).then(snap=>{
+    if(run !== syncPushRun) throw new Error('Lần đẩy này đã bị thay thế');
     const remoteJson = snap.exists ? remoteJsonOf(snap.data()) : null;
     const remoteNow = remoteJson ? JSON.parse(remoteJson) : null;
     pushed = remoteNow ? mergeAppData(base, localAtPush, remoteNow) : cloneJson(localAtPush);
@@ -2736,41 +2865,59 @@ function pushToCloud(){
     tx.set(ref, { json2: JSON.stringify(pushed), updatedAt2: pushed.updatedAt,
       syncLog: { [syncDeviceId()]: diag } }, { merge: true });
   })).then(()=>{
-    setSyncBase(pushed);
+    if(run !== syncPushRun) return;
     noteSyncDiag({ lastPushAt: Date.now() });
+    reloadIfStorageChanged();
+    // Listener đã nhận bản còn mới hơn (máy khác ghi ngay sau) -> đừng lùi về bản vừa đẩy.
+    const curBase = getSyncBase();
+    if(curBase && (curBase.syncRev || 0) > pushed.syncRev){
+      if(hasUnsyncedChanges()) syncPushAgain = true;
+      return;
+    }
     // Trong lúc đang đẩy, máy này có thể vừa sửa thêm / vừa nhận bản mới -> gộp tiếp.
     const next = syncComparable(appData) === syncComparable(localAtPush)
       ? pushed : mergeAppData(localAtPush, appData, pushed);
-    applySyncedData(next);
+    applySyncedData(next, pushed);
     if(hasUnsyncedChanges()) syncPushAgain = true;
   }).catch(err=>{
+    if(run !== syncPushRun) return;
     console.error('Đồng bộ lên mây lỗi', err);
     noteSyncDiag({}, { where: 'push', err });
     syncRetryTimer = setTimeout(pushToCloud, 5000);
   }).finally(()=>{
+    if(run !== syncPushRun) return;
+    clearTimeout(syncPushWatchdog);
     syncPushing = false;
     if(syncPushAgain){ syncPushAgain = false; schedulePush(); }
   });
 }
+let syncPushRun = 0, syncPushWatchdog = null;
+function abortStuckPush(){
+  syncPushRun++; // kết quả của lần đẩy cũ (nếu về muộn) sẽ bị bỏ qua
+  clearTimeout(syncPushWatchdog);
+  syncPushing = false; syncPushAgain = false;
+}
 function schedulePush(){
   clearTimeout(syncPushTimer);
-  syncPushTimer = setTimeout(pushToCloud, 800);
+  syncPushTimer = setTimeout(pushToCloud, 300); // ngắn để bé tick xong tắt máy ngay vẫn kịp gửi
 }
 
 // Thay appData bằng bản đã gộp, giữ nguyên bé đang chọn trên máy này.
-function applySyncedData(next){
+// `base` là bản trên mây tương ứng, lưu theo cặp cùng dữ liệu (xem persistAppData).
+function applySyncedData(next, base){
   const before = JSON.stringify(appData);
   const keepActive = appData && appData.activeProfileId;
   appData = next;
   if(keepActive && (appData.profiles || []).some(p=>p.id===keepActive)) appData.activeProfileId = keepActive;
   normalizeAppData();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+  syncBaseRaw = JSON.stringify(base);
+  persistAppData();
   if(JSON.stringify(appData) !== before) renderAll();
 }
 
 function startSyncListener(){
   if(!syncDocRef()) return;
-  maybeAutoBackup();
+  syncFresh = false;
   attachSyncListener();
 }
 // Gắn (lại) listener nhận thay đổi từ mây. Gọi lại mỗi khi app được mở lên từ nền —
@@ -2781,13 +2928,81 @@ function attachSyncListener(){
   if(!ref) return;
   clearTimeout(syncListenerRetryTimer);
   if(fbUnsub){ fbUnsub(); fbUnsub = null; }
-  fbUnsub = ref.onSnapshot(snap=>{
-    if(!snap.metadata.fromCache) noteSyncDiag({ lastServerAt: Date.now() });
-    if(!snap.exists || snap.metadata.hasPendingWrites) return;
-    const remote = snap.data();
-    if(!remoteJsonOf(remote)) return;
+  fbUnsub = ref.onSnapshot({ includeMetadataChanges: true }, snap=>{
+    // Chỉ tin dữ liệu do máy chủ xác nhận, bỏ qua bản trong bộ nhớ đệm.
+    if(snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    noteSyncDiag({ lastServerAt: Date.now() });
+    receiveRemote(snap.exists ? remoteJsonOf(snap.data()) : null);
+  }, err=>{
+    // Listener của Firestore chết hẳn sau khi báo lỗi -> tự gắn lại sau ít giây.
+    console.error('Lỗi lắng nghe đồng bộ', err);
+    noteSyncDiag({}, { where: 'listen', err });
+    syncListenerRetryTimer = setTimeout(attachSyncListener, 5000);
+  });
+}
+// Nhận 1 bản do máy chủ xác nhận (từ listener hoặc pullFromServer).
+function receiveRemote(json){
+  reloadIfStorageChanged();
+  if(json) mergeRemoteJson(json);
+  if(!syncFresh){
+    syncFresh = true;
+    renderAll(); // giờ mới đủ dữ liệu để quyết định có dùng ❄️ hay không
+    maybeAutoBackup();
+  }
+}
+
+// ĐƯỜNG NHẬN THỨ HAI, độc lập với listener. Listener là 1 kết nối mở liên tục, iOS hay làm
+// nó "đứng" mà không báo lỗi, trong khi GỬI (transaction) là yêu cầu ngắn nên vẫn chạy ->
+// máy gửi được mà không nhận được, 2 máy lệch nhau. Khi app đang mở, cứ 20s hỏi thẳng máy
+// chủ 1 câu rất nhỏ (chỉ mốc updatedAt2); khác với bản đang có mới tải dữ liệu về và gắn
+// lại listener.
+const SYNC_POLL_MS = 20000;
+let syncPulling = false;
+async function fetchFamilyFields(fields){
+  const ctl = new AbortController();
+  const timer = setTimeout(()=> ctl.abort(), 10000); // tính cả lúc đọc nội dung trả về
+  try{
+    const mask = fields.map(f=>'mask.fieldPaths=' + f).join('&');
+    const res = await fetch(`https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents/families/${encodeURIComponent(getSyncCode())}?${mask}&key=${FIREBASE_CONFIG.apiKey}`,
+      { cache: 'no-store', signal: ctl.signal });
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    return (await res.json()).fields || {};
+  } finally { clearTimeout(timer); }
+}
+async function pullFromServer(){
+  const code = getSyncCode();
+  if(!code || syncPulling) return;
+  syncPulling = true;
+  try{
+    const head = await fetchFamilyFields(['updatedAt2']);
+    if(getSyncCode() !== code) return;
+    const v = head.updatedAt2 || {};
+    const remoteAt = Number(v.integerValue || v.doubleValue || 0);
+    const base = getSyncBase();
+    if(base && remoteAt && base.updatedAt === remoteAt){
+      receiveRemote(null); // đang có đúng bản mới nhất
+    } else {
+      const f = await fetchFamilyFields(['json2', 'json']);
+      if(getSyncCode() !== code) return;
+      const json = (f.json2 && f.json2.stringValue) || (f.json && f.json.stringValue) || null;
+      const revBefore = (getSyncBase() || {}).syncRev || 0;
+      receiveRemote(json);
+      if(((getSyncBase() || {}).syncRev || 0) > revBefore && fbDb){
+        noteSyncDiag({ staleListenCount: (getSyncDiag().staleListenCount || 0) + 1, lastStaleListenAt: Date.now() });
+        attachSyncListener();
+      }
+    }
+    noteSyncDiag({ lastPullAt: Date.now() });
+    if(hasUnsyncedChanges() && !syncPushing) schedulePush();
+  }catch(err){
+    if(navigator.onLine !== false) noteSyncDiag({}, { where: 'pull', err });
+  }finally{ syncPulling = false; }
+}
+setInterval(()=>{ if(document.visibilityState === 'visible') pullFromServer(); }, SYNC_POLL_MS);
+
+function mergeRemoteJson(json){
     let remoteData;
-    try{ remoteData = JSON.parse(remoteJsonOf(remote)); }
+    try{ remoteData = JSON.parse(json); }
     catch(e){ console.error('Không đọc được dữ liệu đồng bộ', e); return; }
     const base = getSyncBase();
     // Bỏ qua bản CŨ HƠN bản gốc — fix bug thật 25/11: Múp 11 sao đổi phiếu 10 sao,
@@ -2808,47 +3023,66 @@ function attachSyncListener(){
     const needMerge = hasUnsyncedChanges();
     if(needMerge) noteSyncDiag({ mergeCount: (getSyncDiag().mergeCount || 0) + 1, lastMergeAt: Date.now() });
     const next = needMerge ? mergeAppData(base, appData, remoteData) : remoteData;
-    setSyncBase(remoteData);
-    applySyncedData(next);
+    applySyncedData(next, remoteData);
     if(hasUnsyncedChanges()) schedulePush();
-  }, err=>{
-    // Listener của Firestore chết hẳn sau khi báo lỗi -> tự gắn lại sau ít giây.
-    console.error('Lỗi lắng nghe đồng bộ', err);
-    noteSyncDiag({}, { where: 'listen', err });
-    syncListenerRetryTimer = setTimeout(attachSyncListener, 5000);
-  });
 }
 function resyncNow(){
-  if(!getSyncCode() || !fbDb) return;
+  if(!getSyncCode()) return;
+  syncFresh = false;
+  pullFromServer();
+  if(!fbDb){ startSync(); return; }
   noteSyncDiag({ lastResumeAt: Date.now() });
+  abortStuckPush(); // lần đẩy dở từ trước khi app ngủ coi như bỏ, đẩy lại từ đầu
   attachSyncListener();
   schedulePush();
 }
-// App để mở qua đêm rồi mở lại từ nền (không tải lại trang): vẽ lại để sang đúng ngày
-// mới + dùng ❄️ cho hôm qua nếu bé lỡ quên.
+// App để mở qua đêm: sang ngày mới thì vẽ lại + lấy lại dữ liệu từ mây.
+let currentDayKey = todayKey();
+function checkDayRollover(){
+  if(todayKey() === currentDayKey) return false;
+  currentDayKey = todayKey();
+  if(reloadForUpdate()) return true;
+  reloadIfStorageChanged();
+  resyncNow();
+  renderAll();
+  return true;
+}
+setInterval(()=>{ if(document.visibilityState === 'visible') checkDayRollover(); }, 30000);
+
+// Có bản app mới: tải lại khi app đang ẩn / vừa mở lên, để không máy nào chạy mãi code cũ
+// trong bộ nhớ. Dữ liệu luôn đã lưu ở localStorage nên tải lại không mất gì.
+let updateReady = false;
+function reloadForUpdate(){
+  if(!updateReady) return false;
+  updateReady = false;
+  location.reload();
+  return true;
+}
 document.addEventListener('visibilitychange', ()=>{
-  if(document.visibilityState === 'visible') renderAll();
-});
-document.addEventListener('visibilitychange', ()=>{
-  if(!getSyncCode() || !fbDb) return;
-  if(document.visibilityState === 'visible') resyncNow();
-  else if(hasUnsyncedChanges()){ clearTimeout(syncPushTimer); pushToCloud(); } // sắp tắt/ẩn app: đẩy ngay
+  if(document.visibilityState === 'visible'){
+    if(reloadForUpdate()) return;
+    if('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(r=> r && r.update()).catch(()=>{});
+    if(checkDayRollover()) return;
+    // Thứ tự quan trọng: nạp bản mới nhất + gắn lại đồng bộ (syncFresh = false) TRƯỚC khi
+    // vẽ, để không trừ ❄️ theo dữ liệu cũ.
+    reloadIfStorageChanged();
+    resyncNow();
+    renderAll();
+  } else if(getSyncCode() && fbDb && hasUnsyncedChanges()){
+    clearTimeout(syncPushTimer); pushToCloud(); // sắp tắt/ẩn app: đẩy ngay
+  }
 });
 window.addEventListener('online', resyncNow);
-// Nhiều tab cùng 1 trình duyệt dùng chung localStorage (cả "bản gốc" đồng bộ) nhưng
-// appData trong bộ nhớ thì riêng — tab nằm im giữ bản cũ, lỡ lưu sẽ bị hiểu là "xoá"
-// những gì tab kia vừa thêm. Tab khác vừa lưu -> nạp lại ngay bản mới nhất.
+// Nhiều tab cùng 1 trình duyệt dùng chung localStorage nhưng appData trong bộ nhớ thì
+// riêng. Tab khác vừa lưu -> nạp lại ngay bản mới nhất.
 window.addEventListener('storage', e=>{
-  if(e.key !== STORAGE_KEY || !e.newValue) return;
-  try{
-    const keepActive = appData && appData.activeProfileId;
-    appData = JSON.parse(e.newValue);
-    if(keepActive && (appData.profiles || []).some(p=>p.id===keepActive)) appData.activeProfileId = keepActive;
-    normalizeAppData();
-    renderAll(); // không ghi lại localStorage ở đây, tránh 2 tab bắn qua lại mãi
-  }catch(err){}
+  if(e.key !== STORAGE_KEY && e.key !== SYNC_BASE_KEY) return;
+  if(reloadIfStorageChanged()) renderAll();
 });
-window.addEventListener('pageshow', e=>{ if(e.persisted) resyncNow(); });
+window.addEventListener('pageshow', e=>{
+  if(!e.persisted) return;
+  reloadIfStorageChanged(); resyncNow(); renderAll();
+});
 
 function createSyncCodeFlow(){
   if(!confirm('Tạo mã đồng bộ mới? Toàn bộ dữ liệu hiện tại trên máy này sẽ được tải lên để chia sẻ với các thiết bị khác.')) return;
@@ -2885,7 +3119,7 @@ function joinSyncCodeFlow(){
       setSyncCode(code);
       setSyncBase(appData); // vừa thay toàn bộ bằng bản mây -> đây chính là bản gốc
       normalizeAppData();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+      persistAppData();
       startSyncListener();
       renderAll();
       renderSyncSettings();
@@ -3146,9 +3380,8 @@ async function enableNotificationsFlow(){
   }
 }
 
-if(getSyncCode() && initFirebase()){
-  startSyncListener();
-}
+startSync();
+pullFromServer();
 
 // ===== Giao diện Sáng/Tối =====
 // Lưu riêng từng máy (không nằm trong appData, không đồng bộ Firebase) — máy của bé
@@ -3353,6 +3586,12 @@ document.addEventListener('DOMContentLoaded', ()=>{
 
   // Register service worker for offline/installable support
   if('serviceWorker' in navigator){
-    navigator.serviceWorker.register('sw.js').catch(()=>{});
+    const hadController = !!navigator.serviceWorker.controller; // lần cài đầu tiên không cần tải lại
+    navigator.serviceWorker.addEventListener('controllerchange', ()=>{
+      if(!hadController) return;
+      updateReady = true;
+      if(document.visibilityState === 'hidden') reloadForUpdate();
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(()=>{});
   }
 });

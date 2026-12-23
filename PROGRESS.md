@@ -5,7 +5,24 @@
 
 ## Đã hoàn thành
 
-_(tính đến 25/11/2026)_
+_(tính đến 23/12/2026)_
+
+- **[23/12/2026] Fix mất ❄️ oan + mất tick khi đồng bộ (SW v102).** Báo lỗi: Nhộng làm
+  hết to-do hôm trước, app ghi đủ việc mà vẫn mất ❄️. Đã tái hiện bằng giả lập nhiều máy
+  chạy `app.js` thật; user xác nhận bản sửa đã tự hoàn lại cho Nhộng. Các lỗi đã sửa:
+  - Máy gửi được mà không nhận được: listener Firestore có thể "đứng" im trên iOS. Thêm
+    đường nhận thứ hai qua REST (`pullFromServer`, 20s/lần khi app đang mở + ngay lúc mở
+    lên), độc lập listener; thấy listener bị trễ thì gắn lại. Theo dõi bằng `syncLog`:
+    `lastPullAt`, `staleListenCount`, `lastStaleListenAt`.
+  - Máy khác mở app khi chưa nhận tick hôm qua → trừ ❄️ theo dữ liệu cũ. Giờ chỉ dùng ❄️
+    sau khi máy chủ xác nhận (`syncFresh`); ngày đã xong hết mà lỡ trừ thì tự hoàn lại.
+  - Lần đẩy bị treo khi iOS cho app ngủ → `syncPushing` kẹt, không đẩy gì nữa tới khi mở
+    lại app. Giờ huỷ + đẩy lại khi mở lên / sau 20s.
+  - Service worker chặn cả kết nối Firestore; `clone()` muộn làm lưu cache thất bại.
+  - Thư viện Firebase tải hỏng lúc mở app → cả phiên không đồng bộ. Giờ tự tải lại.
+  - Nhiều tab: bản gốc mới + dữ liệu cũ → xoá nhầm tick trên mây. Giờ luôn đi theo cặp.
+  - 2 máy mỗi máy tick 1 nửa → không được sao (`settleMergedDays`).
+  - Bỏ `enablePersistence`; app tự tải lại khi có bản mới; tự sang ngày khi để mở qua đêm.
 
 - **[25/11/2026] Fix đổi phiếu quà không trừ sao rồi trừ gấp đôi.** Bug thật: Múp
   11 sao đổi phiếu 10 sao, app vẫn hiện 11 sao; đổi lại lần nữa thì về 0 sao + 2

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kid-checklist-v101';
+const CACHE_NAME = 'kid-checklist-v102';
 const ASSETS = [
   './',
   './index.html',
@@ -24,9 +24,23 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// clone() phải gọi NGAY: gọi sau khi mở xong cache thì trang đã đọc mất nội dung, lưu
+// cache thất bại -> mất mạng là app không mở được bản mới nhất.
+function saveToCache(event, response) {
+  if (!response || !(response.ok || response.type === 'opaque')) return;
+  const copy = response.clone();
+  const saving = caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+  try { event.waitUntil(saving); } catch (e) { /* đã trả lời xong từ cache — vẫn lưu tiếp, chỉ không giữ SW thức */ }
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
+  // Chỉ xử lý file của app + thư viện/font tĩnh. KHÔNG đụng tới kết nối Firestore: đó là
+  // luồng dữ liệu mở liên tục, đi qua service worker (bị iOS tắt bất chợt) thì đồng bộ
+  // đứng im, và mỗi phản hồi còn bị lưu vào cache làm phình bộ nhớ.
+  const STATIC_HOSTS = ['www.gstatic.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
+  if (url.origin !== self.location.origin && !STATIC_HOSTS.includes(url.hostname)) return;
   // File "lõi" của app (HTML/JS/CSS) hay được cập nhật — ưu tiên lấy bản MỚI NHẤT từ
   // mạng trước, chỉ dùng bản cache khi không có mạng. Tránh lặp lại tình trạng máy cứ
   // kẹt mãi ở bản code cũ dù đã push code mới, phải force-quit/xoá cache nhiều lần.
@@ -42,7 +56,7 @@ self.addEventListener('fetch', (event) => {
     const freshRequest = new Request(event.request.url, { cache: 'no-store' });
     event.respondWith(
       fetch(freshRequest).then((networkResponse) => {
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse.clone()));
+        saveToCache(event, networkResponse);
         return networkResponse;
       }).catch(() => caches.match(event.request))
     );
@@ -53,7 +67,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const fetchPromise = fetch(event.request).then((networkResponse) => {
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse.clone()));
+        saveToCache(event, networkResponse);
         return networkResponse;
       }).catch(() => cached);
       return cached || fetchPromise;
