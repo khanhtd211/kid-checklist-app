@@ -477,6 +477,25 @@ input,select,textarea{font-family:inherit;}
 @keyframes giftpop{0%{transform:scale(.8);}60%{transform:scale(1.12);}100%{transform:scale(1);}}
 @media (prefers-reduced-motion:reduce){.gift-feature.ready img,.gift-box-img{animation:none !important;}}
 
+/* Thú cưng ở trang To-do: hình tĩnh, chỉ nhún 1 lần khi thức dậy, không có gì chạy mãi. */
+.pet-card{
+  display:flex;align-items:center;gap:14px;margin-bottom:14px;padding:12px 16px;border-radius:var(--radius);
+  background:var(--card);box-shadow:var(--shadow);
+}
+.pet-img{width:104px;height:104px;object-fit:contain;flex-shrink:0;}
+.pet-card.awake .pet-img{animation:petwake .5s ease-out;}
+.pet-info{flex:1;min-width:0;}
+.pet-title{font-weight:900;font-size:17px;}
+.pet-mood{font-size:14px;margin-top:2px;}
+.pet-next{font-size:13px;color:var(--muted);margin-top:4px;}
+.pet-card.choose{display:block;text-align:center;}
+.pet-choices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;}
+.pet-choice{border:2px solid var(--line);border-radius:18px;background:transparent;color:var(--text);padding:10px;font-weight:800;font-size:15px;}
+.pet-choice:active{transform:scale(.97);}
+.pet-choice img{width:96px;height:96px;object-fit:contain;display:block;margin:0 auto 4px;}
+@keyframes petwake{0%{transform:translateY(0) scale(1);}40%{transform:translateY(-8px) scale(1.05);}100%{transform:translateY(0) scale(1);}}
+@media (prefers-reduced-motion:reduce){.pet-card.awake .pet-img{animation:none;}}
+
 /* ===== Giao diện tối (bật qua Cài đặt → Giao diện, gắn data-theme="dark" lên <html>) =====
    Tối dịu kiểu "bầu trời đêm", vẫn giữ màu pastel cho thẻ việc để bé thấy vui mắt. */
 :root[data-theme="dark"]{

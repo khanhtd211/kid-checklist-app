@@ -15,9 +15,13 @@ _(tính đến 26/12/2026)_
     trước coi như đã thưởng tay, không mở lại được.
   - id cố định `hm_<ngày>` / `vm_<ngày>` để 2 máy cùng mở vẫn chỉ cộng 1 lần khi gộp.
   - Hình ở `img/gift/` (gỗ, bạc, vàng, tím hoàng gia), không precache trong `sw.js`.
-- **[26/12/2026] Mẫu thú cưng — CHỜ USER DUYỆT, chưa đưa vào app.** Rồng + kỳ lân, 6 giai
-  đoạn (0/7/30/100/200/365 ngày): `thiet-ke/mau-thu-cung.png`. Yêu cầu của user: không
-  thành game làm bé mất tập trung. Prompt gen hình: `thiet-ke/PROMPTS.md`.
+- **[26/12/2026] Thú cưng ở trang To-do (SW v105), user đã duyệt mẫu.** Rồng / kỳ lân, bé tự
+  chọn, đổi được ở Cài đặt. 6 giai đoạn theo mốc cao nhất đã đạt (0/7/30/100/200/365 ngày,
+  `petStage()`), đứt chuỗi không nhỏ lại. Còn to-do thì ngủ, xong hết hoặc ngày nghỉ thì thức.
+  - CỐ Ý không phải game (yêu cầu của user): không bấm được, không cho ăn, không thông báo.
+  - Field `profile.pet` chỉ có sau khi bé chọn; KHÔNG khởi tạo null trong `normalizeAppData()`
+    vì khi gộp, máy cập nhật sau sẽ xoá mất lựa chọn ở máy khác.
+  - Hình ở `img/pet/` (`-ngu` = dáng ngủ), không precache. Prompt gen: `thiet-ke/PROMPTS.md`.
 
 - **[26/12/2026] Thêm mốc huy hiệu to-do sau 100 ngày + rà lỗi toàn app (SW v103).**
   Mốc mới: 150, 200, 250, 300, 365, 400, 500... 1000 ngày, sau đó cứ 100 ngày 1 mốc

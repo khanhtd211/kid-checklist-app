@@ -152,6 +152,7 @@ function newProfile(name, avatar){
     milestoneGifts: {},     // { '100': { stars, title, emoji } } quà Bố/Mẹ đặt cho từng mốc,
                              // chưa đặt thì dùng defaultMilestoneStars()
     milestoneOpened: {},    // { '100': 1 } -> hộp quà của mốc đã mở, xem openMilestoneGift()
+    // pet: 'rong' | 'ky-lan' — thú cưng, CHỈ có field này sau khi bé chọn, xem renderPet()
     todoBadges: [],         // [3, 7, 14, ...] mốc chuỗi ngày đã mở khoá, không liên quan sao
     vouchers: [],           // [{ id, title, emoji, cost, status:'unused'|'used', redeemedAt, usedAt }]
     homework: [],           // bài tập về nhà: [{ id, subject, title, dueDate:'YYYY-MM-DD',
@@ -225,6 +226,8 @@ function saveAppData(){
   if(getSyncCode()) schedulePush();
 }
 
+// Khai báo ở đây (không phải cạnh renderPet) vì normalizeAppData() chạy ngay lúc tải file.
+const PETS_VALID = ['rong', 'ky-lan'];
 function normalizeAppData(){
 // Migrate/normalize fields for data saved before the PIN & star-history feature existed
 if(typeof appData.parentPin === 'undefined') appData.parentPin = null;
@@ -233,6 +236,9 @@ if(typeof appData.parentPin === 'undefined') appData.parentPin = null;
   if(!p.todoLogs || typeof p.todoLogs !== 'object') p.todoLogs = {};
   if(!p.todoCompleteDays || typeof p.todoCompleteDays !== 'object') p.todoCompleteDays = {};
   if(!Array.isArray(p.todoBadges)) p.todoBadges = [];
+  // KHÔNG gán null khi chưa có: máy cập nhật sau sẽ bị hiểu là "vừa đổi thành null" và xoá
+  // mất lựa chọn bé đã làm ở máy khác khi gộp.
+  if('pet' in p && !PETS_VALID.includes(p.pet)) delete p.pet;
   if(!isPlainObj(p.milestoneGifts)) p.milestoneGifts = {};
   if(!isPlainObj(p.milestoneOpened)){
     // Lần đầu có tính năng hộp quà: các mốc DƯỚI 100 ngày đã đạt trước đó coi như Bố/Mẹ
@@ -698,6 +704,54 @@ function renderGiftFeature(p, streak){
     <div class="gift-feature-info"><div class="gift-feature-title">Hộp quà ${next.days} ngày</div>
     <div class="gift-feature-sub">Còn <b>${next.days - streak} ngày</b> nữa</div>
     <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div></div>`;
+}
+
+/* ---------- Thú cưng lớn theo mốc to-do ---------- */
+// CỐ Ý không phải trò chơi: chỉ là 1 khung hình đứng yên ở trang To-do, không bấm được gì,
+// không cho ăn, không thông báo. Xong hết to-do thì thức, chưa xong thì ngủ. Lớn theo mốc
+// CAO NHẤT đã đạt (todoBadges, giữ vĩnh viễn) nên đứt chuỗi cũng không bị nhỏ lại.
+const PETS = { 'rong': 'Rồng', 'ky-lan': 'Kỳ lân' };
+const PET_STAGES = [0, 7, 30, 100, 200, 365];
+function petStage(p){ // 1..6
+  const best = Math.max(0, ...(p.todoBadges || []));
+  return PET_STAGES.filter(n => best >= n).length;
+}
+function petImg(pet, stage, asleep){
+  return `img/pet/${pet}-${stage}${asleep && stage > 1 ? '-ngu' : ''}.webp`; // trứng nguyên chỉ có 1 hình
+}
+function choosePet(pet){
+  if(!PETS_VALID.includes(pet)) return;
+  activeProfile().pet = pet;
+  saveAppData();
+  renderAll();
+}
+function renderPet(p){
+  const el = document.getElementById('petCard');
+  if(!el) return;
+  if(!p.pet){
+    el.className = 'pet-card choose';
+    el.innerHTML = `<div class="pet-title">Con muốn nuôi bạn nào?</div>
+      <div class="pet-choices">${PETS_VALID.map(k=>`<button type="button" class="pet-choice" data-pet="${k}">
+        <img src="${petImg(k, petStage(p), false)}" alt=""><span>${PETS[k]}</span></button>`).join('')}</div>`;
+    el.querySelectorAll('[data-pet]').forEach(b=> b.addEventListener('click', ()=> choosePet(b.dataset.pet)));
+    return;
+  }
+  const stage = petStage(p);
+  const key = todayKey();
+  const list = todosForDate(todayDate());
+  const left = list.filter(t=>!isTodoDone(key, t.id)).length;
+  const awake = isDayOff(key) || left === 0; // ngày nghỉ / không có to-do: vẫn thức cho vui
+  const nextDays = PET_STAGES[stage]; // undefined khi đã lớn hết
+  const mood = awake ? (list.length && !isDayOff(key) ? 'Vui quá, con làm xong hết rồi!' : 'Hôm nay được nghỉ!')
+                     : `Đang ngủ. Còn ${left} việc nữa là thức dậy`;
+  el.className = 'pet-card' + (awake ? ' awake' : '');
+  el.innerHTML = `<img class="pet-img" src="${petImg(p.pet, stage, !awake)}" alt="${PETS[p.pet]}">
+    <div class="pet-info"><div class="pet-title">${PETS[p.pet]} của ${escapeHtml(p.name)}</div>
+    <div class="pet-mood">${mood}</div>
+    ${nextDays ? `<div class="pet-next">${stage < 3 ? 'Nở thêm' : 'Lớn thêm'} ở mốc ${nextDays} ngày</div>` : ''}</div>`;
+}
+function renderPetSettings(p){
+  document.querySelectorAll('#petTabs .seg-btn').forEach(b=> b.classList.toggle('on', b.dataset.pet === p.pet));
 }
 
 /* ---------- Cài đặt hộp quà (Bố/Mẹ) ---------- */
@@ -1323,6 +1377,7 @@ function renderTodoPage(){
   }
 
   renderTodoBadges(activeProfile(), calcTodoStreak());
+  renderPet(activeProfile());
   renderTodoMonthCalendar();
   updateTabBadges();
 }
@@ -1677,6 +1732,7 @@ function renderSettings(){
   `).join('') || `<div class="empty-state">Chưa có mốc thưởng nào.</div>`;
 
   renderMilestoneSettings(p);
+  renderPetSettings(p);
 
   // Số đếm hiện ngay trên tiêu đề card (kể cả khi đang gập lại) — để Bố/Mẹ biết
   // có bao nhiêu mục mà không cần mở card ra xem.
@@ -3679,6 +3735,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
   document.getElementById('rewardSaveBtn').addEventListener('click', saveRewardModal);
   document.getElementById('profileCancelBtn').addEventListener('click', closeProfileModal);
   document.getElementById('profileSaveBtn').addEventListener('click', saveProfileModal);
+  document.querySelectorAll('#petTabs .seg-btn').forEach(b=> b.addEventListener('click', ()=> choosePet(b.dataset.pet)));
   document.getElementById('giftBoxImg').addEventListener('click', tapGiftBox);
   document.getElementById('giftBoxOpenBtn').addEventListener('click', tapGiftBox);
   document.getElementById('giftBoxCloseBtn').addEventListener('click', closeGiftBoxModal);

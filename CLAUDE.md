@@ -50,6 +50,7 @@ sw.js                          Service worker — nhớ bump CACHE_NAME mỗi kh
 manifest.json                  PWA manifest (tên app, icon, theme color...)
 icons/                         Icon app (icon-192, icon-512, apple-touch-icon)
 img/gift/                      Hình hộp quà theo mốc to-do (webp, không precache)
+img/pet/                       Hình thú cưng 6 giai đoạn, đuôi -ngu là dáng ngủ (webp, không precache)
 thiet-ke/                      Bảng hình gốc, prompt gen, mẫu chờ duyệt (app không dùng)
 
 .github/workflows/
