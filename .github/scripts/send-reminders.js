@@ -121,7 +121,8 @@ function buildHomeworkBody(alerts) {
 
 // Tính trạng thái checklist hôm nay của từng bé: đã xong hết chưa, còn thiếu bao nhiêu việc.
 function getProfileStatuses(appData, dateKey, wd) {
-  const profiles = appData.profiles || [];
+  // Bỏ qua bé đang được đánh dấu ngày nghỉ (dayOffDates) — hôm đó không phải làm checklist.
+  const profiles = (appData.profiles || []).filter(p => !(p.dayOffDates && p.dayOffDates[dateKey]));
   return profiles.map(p => {
     const tasks = (p.tasks || []).filter(t => t.onceDate ? t.onceDate === dateKey : (t.days || []).includes(wd));
     const log = (p.logs && p.logs[dateKey]) || {};
@@ -249,7 +250,9 @@ async function run() {
       const allDone = statuses.length > 0 && statuses.every(s => s.done);
       // Nếu tất cả bé đã xong hết: chỉ khen 1 lần duy nhất vào buổi TỐI, sáng cuối tuần và
       // buổi chiều bỏ qua (tránh khen 2-3 lần/ngày khi bé xong việc sớm).
-      if (allDone && (WINDOW === 'weekend_morning' || WINDOW === 'afternoon')) {
+      if (!statuses.length) {
+        slot.sent = true; // tất cả bé đều nghỉ hôm nay — không nhắc checklist
+      } else if (allDone && (WINDOW === 'weekend_morning' || WINDOW === 'afternoon')) {
         skippedAllDone++;
         slot.sent = true;
       } else {

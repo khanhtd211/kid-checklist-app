@@ -320,10 +320,15 @@ function fmtHuman(d){
 function monthKeyOf(dateKey){ return (dateKey||'').slice(0,7); } // 'YYYY-MM-DD' -> 'YYYY-MM'
 
 /* ---------- Core logic (scoped to active profile) ---------- */
-function tasksForDate(d, p = activeProfile()){
-  const wd = weekdayOf(d);
+// Việc mới thêm chỉ tính TỪ ngày thêm trở đi (giống to-do), để các ngày trước đó không bị
+// báo "thiếu" ở Thống kê. Việc cũ không có createdAt thì áp dụng mọi ngày như trước.
+function isTaskOnDate(t, d){
   const key = toKey(d);
-  return (p.tasks || []).filter(t => t.onceDate ? t.onceDate === key : t.days.includes(wd));
+  if(t.createdAt && toKey(new Date(t.createdAt)) > key) return false;
+  return t.onceDate ? t.onceDate === key : (t.days||[]).includes(weekdayOf(d));
+}
+function tasksForDate(d, p = activeProfile()){
+  return (p.tasks || []).filter(t => isTaskOnDate(t, d));
 }
 function taskScheduleLabel(t){
   if(t.onceDate) return `📅 ${fmtDateShort(t.onceDate)}`;
@@ -427,7 +432,22 @@ const TODO_STREAK_BADGES = [
   { days:30,  emoji:'🏆', title:'Tháng vàng' },
   { days:60,  emoji:'💎', title:'Bền bỉ 60 ngày' },
   { days:100, emoji:'👑', title:'Huyền thoại 100 ngày' },
+  { days:150, emoji:'🚀', title:'Phi hành gia bền bỉ' },
+  { days:200, emoji:'🦁', title:'Sư tử dũng cảm' },
+  { days:250, emoji:'🐉', title:'Rồng thần chăm chỉ' },
+  { days:300, emoji:'🏰', title:'Lâu đài kiên trì' },
+  { days:365, emoji:'🌍', title:'Trọn vẹn một năm' },
+  { days:400, emoji:'🦄', title:'Kỳ lân diệu kỳ' },
+  { days:500, emoji:'🌟', title:'Ngôi sao 500 ngày' },
+  { days:600, emoji:'🪐', title:'Nhà thám hiểm vũ trụ' },
+  { days:700, emoji:'⚡', title:'Tia chớp bền bỉ' },
+  { days:800, emoji:'🌈', title:'Cầu vồng rực rỡ' },
+  { days:900, emoji:'🦅', title:'Đại bàng vượt gió' },
+  { days:1000, emoji:'🏅', title:'Kỷ lục 1000 ngày' },
 ];
+// Sau 1000 ngày: cứ thêm 100 ngày lại có 1 mốc, để bé luôn còn mục tiêu phía trước.
+for(let n=1100; n<=4000; n+=100) TODO_STREAK_BADGES.push({ days:n, emoji:'🌌', title:`Siêu huyền thoại ${n} ngày` });
+const LOCKED_BADGES_SHOWN = 3; // chỉ hiện vài mốc kế tiếp, tránh 1 dãy ổ khoá dài làm bé nản
 
 // Ghi lại (chốt) kết quả "ngày dateKey đã hoàn thành hết to-do chưa" NGAY tại thời
 // điểm có tương tác trong ngày đó — dùng cho ngày hôm nay (ngày duy nhất còn tick
@@ -471,7 +491,7 @@ function calcTodoStreak(){
   // Đang chờ dữ liệu từ mây (hoặc mất mạng) nên chưa dùng ❄️ thật: tạm tính như đã dùng
   // để chuỗi ngày không hiện về 0 rồi nhảy lại.
   let pendingFreezes = canUseFreezes() ? 0 : (activeProfile().streakFreezes || 0);
-  for(let i=0; i<1000; i++){
+  for(let i=0; i<5000; i++){
     const key = toKey(d);
     const status = isTodoDayComplete(key);
     if(status === null){ d = addDays(d, -1); continue; } // ngày đó không có to-do nào — bỏ qua, không phá chuỗi
@@ -517,9 +537,9 @@ function relockRecentTodoDays(){
 // thành hết to-do), miễn còn vật phẩm — mô phỏng cơ chế "streak freeze" của
 // Duolingo. Duyệt lùi từ hôm qua (hôm nay chưa qua nên chưa xét): ngày nghỉ/đã
 // freeze/không có to-do (null) thì bỏ qua và đi tiếp; ngày đã hoàn thành (true)
-// thì dừng luôn (không cần freeze thêm); ngày bị bỏ lỡ (false) thì dùng 1 freeze
-// nếu còn, hết freeze thì dừng (chuỗi sẽ đứt tại đó). Idempotent nhờ frozenDays
-// đánh dấu — gọi lại nhiều lần trong ngày không bị trừ thêm.
+// thì dừng (không cần freeze thêm). CHỈ dùng khi đủ ❄️ cho mọi ngày lỡ và phía trước có
+// chuỗi để cứu; không thì giữ nguyên ❄️ cho bé (trước đây vẫn bị trừ mà chuỗi vẫn đứt).
+// Idempotent nhờ frozenDays đánh dấu — gọi lại nhiều lần trong ngày không bị trừ thêm.
 // Khi có bật đồng bộ: CHỈ dùng sau khi đã nhận dữ liệu mới nhất từ mây (syncFresh) —
 // máy lâu chưa mở chưa biết hôm qua bé đã tick ở máy khác.
 function applyStreakFreezes(){
@@ -528,21 +548,22 @@ function applyStreakFreezes(){
   if(!p || !p.streakFreezes || !canUseFreezes()) return false;
   p.frozenDays = p.frozenDays || {};
   let d = addDays(todayDate(), -1);
-  let usedAny = false;
+  const missed = [];
+  let hasStreak = false;
   for(let i=0; i<365; i++){
     const key = toKey(d);
-    if(isDayOff(key) || p.frozenDays[key]){ d = addDays(d, -1); continue; }
-    const status = isTodoDayComplete(key);
-    if(status === null){ d = addDays(d, -1); continue; }
-    if(status === true) break;
-    if(p.streakFreezes <= 0) break;
-    p.frozenDays[key] = true;
-    p.streakFreezes -= 1;
-    usedAny = true;
     d = addDays(d, -1);
+    const status = isTodoDayComplete(key); // null = ngày nghỉ / đã dùng ❄️ / không có to-do
+    if(status === null) continue;
+    if(status === true){ hasStreak = true; break; }
+    missed.push(key);
+    if(missed.length > p.streakFreezes) break;
   }
-  if(usedAny) saveAppData();
-  return usedAny;
+  if(!hasStreak || !missed.length) return false;
+  missed.forEach(key=>{ p.frozenDays[key] = true; });
+  p.streakFreezes -= missed.length;
+  saveAppData();
+  return true;
 }
 
 function checkTodoBadges(p, streak){
@@ -552,10 +573,11 @@ function checkTodoBadges(p, streak){
     newlyUnlocked.forEach(b => p.todoBadges.push(b.days));
     saveAppData();
     const b = newlyUnlocked[newlyUnlocked.length - 1];
+    const next = TODO_STREAK_BADGES.find(x => x.days > b.days);
     showNotifyModal({
       icon: b.emoji,
       title: 'Mở khoá huy hiệu mới!',
-      html: `${escapeHtml(p.name)} đã giữ chuỗi <b>${b.days} ngày</b> làm hết to-do!<br><span style="font-size:13px;color:var(--muted)">${b.emoji} ${escapeHtml(b.title)}</span>`,
+      html: `${escapeHtml(p.name)} đã giữ chuỗi <b>${b.days} ngày</b> làm hết to-do!<br><span style="font-size:13px;color:var(--muted)">${b.emoji} ${escapeHtml(b.title)}${next ? `<br>Mốc tiếp theo: ${next.emoji} ${next.days} ngày` : ''}</span>`,
       confetti: true,
     });
   }
@@ -564,7 +586,8 @@ function renderTodoBadges(p, streak){
   const el = document.getElementById('todoBadgeList');
   if(!el) return;
   const earned = p.todoBadges || [];
-  el.innerHTML = TODO_STREAK_BADGES.map(b=>{
+  const nextLocked = TODO_STREAK_BADGES.filter(b => !earned.includes(b.days)).slice(0, LOCKED_BADGES_SHOWN);
+  el.innerHTML = TODO_STREAK_BADGES.filter(b => earned.includes(b.days) || nextLocked.includes(b)).map(b=>{
     const unlocked = earned.includes(b.days);
     const label = unlocked ? b.title : `Đạt chuỗi ${b.days} ngày để mở khoá "${b.title}"`;
     return `<div class="todo-badge-chip ${unlocked?'unlocked':'locked'}" title="${escapeHtml(label)}">
@@ -635,13 +658,16 @@ function reconcileStarForDate(dateKey){
   const p = activeProfile();
   const { done, total } = progressFor(dateFromKey(dateKey));
   const hadStarBefore = !!p.starDays[dateKey];
-  const nowComplete = total > 0 && done === total;
+  const nowComplete = total > 0 && done === total && !isDayOff(dateKey); // ngày nghỉ không tính sao
   if(nowComplete && !hadStarBefore){
     p.starDays[dateKey] = true;
     p.stars += 1;
     addStarHistory(p, { type:'complete', dateKey, amount:1, reason:'Hoàn thành hết việc trong ngày', emoji:'✅' });
     return 'awarded';
   }
+  // Sao đã tiêu mất rồi thì KHÔNG thu hồi được: nếu vẫn xoá dấu "đã nhận sao" thì bỏ tick
+  // rồi tick lại sẽ được cộng thêm sao mới, lặp bao nhiêu lần cũng được.
+  if(hadStarBefore && !nowComplete && p.stars < 1) return null;
   if(hadStarBefore && !nowComplete){
     delete p.starDays[dateKey];
     p.stars = Math.max(0, p.stars - 1);
@@ -689,20 +715,12 @@ function requestToggleTaskForDate(taskId, dateKey){
 // Trả về true nếu vừa khiến bé đạt đủ sao hôm nay (để nơi gọi tự quyết định có
 // celebrate() hay không).
 function autoTickHomeworkLinkedTasks(){
-  const p = activeProfile();
   const key = todayKey();
+  if(isDayOff(key)) return false; // ngày nghỉ: không tick, không tính sao
   const linked = tasksForDate(todayDate()).filter(t => t.emoji === HOMEWORK_LINK_EMOJI && !isDone(key, t.id));
   if(!linked.length) return false;
   linked.forEach(t => setDone(key, t.id, true));
-  const { done, total } = progressFor(todayDate());
-  const hadStarBefore = !!p.starDays[key];
-  if(total > 0 && done === total && !hadStarBefore){
-    p.starDays[key] = true;
-    p.stars += 1;
-    addStarHistory(p, { type:'complete', dateKey:key, amount:1, reason:'Hoàn thành hết việc trong ngày', emoji:'✅' });
-    return true;
-  }
-  return false;
+  return reconcileTodayStar() === 'awarded';
 }
 
 function showNotifyModal(opts){
@@ -717,13 +735,13 @@ function celebrate(){
   const p = activeProfile();
   const nr = nextReward();
   const html = `${escapeHtml(p.name)} vừa hoàn thành hết việc hôm nay!<br><b>+1 ⭐ (tổng ${p.stars} sao)</b>` +
-    (nr ? `<br><span style="font-size:13px;color:var(--muted)">Còn ${Math.max(0, nr.threshold-p.stars)} sao nữa để nhận "${nr.emoji} ${nr.title}"</span>` : `<br><span style="font-size:13px;color:var(--muted)">Đã đạt hết các mốc thưởng! 🎉</span>`);
+    (nr ? `<br><span style="font-size:13px;color:var(--muted)">Còn ${Math.max(0, nr.threshold-p.stars)} sao nữa để nhận "${nr.emoji} ${escapeHtml(nr.title)}"</span>` : `<br><span style="font-size:13px;color:var(--muted)">Đã đạt hết các mốc thưởng! 🎉</span>`);
   showNotifyModal({ icon:'🎉', title:'Chúc mừng!', html, confetti:true });
 }
 function celebrateGift(p, amount, emoji, reason){
   const nr = nextReward(p);
   const html = `${emoji} ${escapeHtml(p.name)} được Bố/Mẹ tặng <b>${amount} ⭐</b>!<br>Lý do: <b>${escapeHtml(reason)}</b><br><b>Tổng: ${p.stars} sao</b>` +
-    (nr ? `<br><span style="font-size:13px;color:var(--muted)">Còn ${Math.max(0, nr.threshold-p.stars)} sao nữa để nhận "${nr.emoji} ${nr.title}"</span>` : `<br><span style="font-size:13px;color:var(--muted)">Đã đạt hết các mốc thưởng! 🎉</span>`);
+    (nr ? `<br><span style="font-size:13px;color:var(--muted)">Còn ${Math.max(0, nr.threshold-p.stars)} sao nữa để nhận "${nr.emoji} ${escapeHtml(nr.title)}"</span>` : `<br><span style="font-size:13px;color:var(--muted)">Đã đạt hết các mốc thưởng! 🎉</span>`);
   showNotifyModal({ icon:'🎉', title:'Chúc mừng!', html, confetti:true });
 }
 function celebrateDeduct(p, amount, emoji, reason){
@@ -910,6 +928,9 @@ function renderHomeworkPage(){
   el.innerHTML = mainList.map(homeworkRowHtml).join('');
 }
 
+// Đang mở form sửa thì mục đó bị xoá ở máy khác (đồng bộ về) -> báo rồi đóng, không để treo.
+function alertItemGone(){ alert('Mục này vừa được xoá ở máy khác rồi nhé!'); renderAll(); }
+
 /* ---------- Homework modal ---------- */
 let editingHomeworkId = null;
 function renderSubjectPicker(containerId, selected, hiddenInputId){
@@ -942,13 +963,16 @@ function saveHomeworkModal(){
   const subject = document.getElementById('homeworkSubjectInput').value || SUBJECT_CHOICES[0].key;
   const dueDate = document.getElementById('homeworkDueDateInput').value;
   if(!dueDate){ alert('Chọn hạn nộp nhé!'); return; }
-  if(dueDate < todayKey()){ alert('Chỉ chọn được ngày hôm nay hoặc sau này thôi nhé!'); return; }
-  const note = document.getElementById('homeworkNoteInput').value.trim();
-
   const p = activeProfile();
+  const editing = editingHomeworkId ? p.homework.find(x=>x.id===editingHomeworkId) : null;
+  if(editingHomeworkId && !editing){ closeHomeworkModal(); alertItemGone(); return; }
+  // Sửa nội dung bài đã quá hạn thì được giữ nguyên hạn cũ, không bắt đổi ngày.
+  const keepOldDue = editing && editing.dueDate === dueDate;
+  if(dueDate < todayKey() && !keepOldDue){ alert('Chỉ chọn được ngày hôm nay hoặc sau này thôi nhé!'); return; }
+  const note = document.getElementById('homeworkNoteInput').value.trim();
   let justEarnedStar = false;
-  if(editingHomeworkId){
-    const h = p.homework.find(x=>x.id===editingHomeworkId);
+  if(editing){
+    const h = editing;
     h.subject = subject; h.title = title; h.dueDate = dueDate; h.note = note;
   } else {
     p.homework.push({ id: uid('hw'), subject, title, dueDate, note, status:'pending', createdAt: Date.now(), doneAt: null });
@@ -1108,7 +1132,7 @@ function updateTabBadges(){
 function escapeHtml(s){
   const d = document.createElement('div');
   d.textContent = s;
-  return d.innerHTML;
+  return d.innerHTML.replace(/"/g, '&quot;'); // dùng được cả trong thuộc tính title="..."
 }
 
 /* ---------- Render: To-do (không bắt buộc) ---------- */
@@ -1185,7 +1209,7 @@ function renderTodoMonthCalendar(){
   const todayKey_ = todayKey();
   const isCurrentMonth = year === today.getFullYear() && month === today.getMonth();
 
-  document.getElementById('todoCalTitle').textContent = `🗓️ Lịch theo dõi tháng ${month + 1}/${year}`;
+  document.getElementById('todoCalTitle').textContent = `🗓️ Tháng ${month + 1}/${year}`;
   const nextBtn = document.getElementById('todoCalNextBtn');
   if(nextBtn) nextBtn.disabled = isCurrentMonth; // không cho xem tháng tương lai (chưa có dữ liệu)
 
@@ -1296,7 +1320,7 @@ function shiftStatsWeek(delta){
 /* ---------- Render: Stats ---------- */
 function renderStats(){
   const p = activeProfile();
-  document.getElementById('statsProfileName').textContent = `Thống kê tuần của ${p.name} ${p.avatar}`;
+  document.getElementById('statsProfileName').textContent = `${p.avatar} Thống kê ${p.name}`;
   const today = todayDate();
   const weekStart = startOfWeek(addDays(today, statsWeekOffset * 7));
   const weekDays = [0,1,2,3,4,5,6].map(i => addDays(weekStart, i));
@@ -1313,14 +1337,15 @@ function renderStats(){
 
   const tbody = document.getElementById('weekBody');
   tbody.innerHTML = '';
-  p.tasks.forEach(t=>{
+  // Chỉ hiện việc có lịch trong tuần đang xem (việc "1 lần" của tuần khác thì ẩn).
+  const weekTasks = p.tasks.filter(t => weekDays.some(d => isTaskOnDate(t, d)));
+  weekTasks.forEach(t=>{
     const tr = document.createElement('tr');
     let cells = `<td class="taskname" title="${escapeHtml(t.title)}">${t.emoji} ${escapeHtml(t.title)}</td>`;
     weekDays.forEach(d=>{
-      const wd = weekdayOf(d);
       const key = toKey(d);
       const isFuture = d > today;
-      const scheduled = t.days.includes(wd);
+      const scheduled = isTaskOnDate(t, d);
       const off = isDayOff(key);
       // Chỉ cho Bố/Mẹ sửa lại NGÀY ĐÃ QUA (không phải hôm nay — hôm nay bé tự
       // tick ở tab Checklist như bình thường, không cần PIN).
@@ -1365,11 +1390,10 @@ function renderStats(){
 
   // Việc còn thiếu trong tuần: per task, count of scheduled-but-missed days up to today
   const missTasksEl = document.getElementById('missTasks');
-  const rows = p.tasks.map(t=>{
+  const rows = weekTasks.map(t=>{
     let missed = 0;
     weekDays.filter(d=>d<=today && !isDayOff(toKey(d))).forEach(d=>{
-      const wd = weekdayOf(d);
-      if(t.days.includes(wd) && !isDone(toKey(d), t.id)) missed++;
+      if(isTaskOnDate(t, d) && !isDone(toKey(d), t.id)) missed++;
     });
     return { t, missed };
   }).filter(r=>r.missed>0).sort((a,b)=>b.missed-a.missed);
@@ -1536,10 +1560,11 @@ function addDayOffDate(dateKey){
   p.dayOffDates = p.dayOffDates || {};
   if(p.dayOffDates[dateKey]) return; // đã đánh dấu rồi, không có gì để làm thêm
   p.dayOffDates[dateKey] = true;
-  if(p.starDays[dateKey]){
-    delete p.starDays[dateKey];
-    p.stars = Math.max(0, p.stars - 1);
-    removeCompleteStarHistory(p, dateKey);
+  reconcileStarForDate(dateKey);
+  // Ngày này đã lỡ dùng ❄️ mà nay thành ngày nghỉ thì không cần ❄️ nữa -> hoàn lại.
+  if(p.frozenDays && p.frozenDays[dateKey]){
+    delete p.frozenDays[dateKey];
+    p.streakFreezes = (p.streakFreezes || 0) + 1;
   }
   saveAppData();
   renderAll();
@@ -1547,6 +1572,7 @@ function addDayOffDate(dateKey){
 function removeDayOffDate(dateKey){
   const p = activeProfile();
   if(p.dayOffDates) delete p.dayOffDates[dateKey];
+  reconcileStarForDate(dateKey); // bỏ đánh dấu nhầm: đã làm xong hết việc thì trả lại sao
   saveAppData();
   renderAll();
 }
@@ -1816,7 +1842,7 @@ function submitStarManage(){
     reasonEmoji = starManageMode === 'deduct' ? '⚠️' : '🌟';
   }
 
-  const amount = parseInt(document.getElementById('starAmountInput').value, 10);
+  let amount = parseInt(document.getElementById('starAmountInput').value, 10);
   if(!amount || amount < 1){ alert('Nhập số sao hợp lệ (từ 1 trở lên)!'); return; }
 
   if(starManageMode === 'gift'){
@@ -1827,7 +1853,11 @@ function submitStarManage(){
     renderAll();
     celebrateGift(p, amount, reasonEmoji, reasonText);
   } else if(starManageMode === 'deduct'){
-    p.stars = Math.max(0, p.stars - amount);
+    // Chỉ thu hồi tối đa số sao đang có, để lịch sử (dùng tính lại sao khi gộp nhiều máy)
+    // luôn khớp với số sao thật sự bị trừ.
+    if(p.stars < 1){ alert(`${p.name} đang không có sao nào để thu hồi.`); return; }
+    amount = Math.min(amount, p.stars);
+    p.stars -= amount;
     addStarHistory(p, { type:'deduct', dateKey: todayKey(), amount: -amount, reason: reasonText, emoji: reasonEmoji });
     saveAppData();
     closeStarManageModal();
@@ -1994,7 +2024,7 @@ function saveGiftVoucherModal(){
   saveAppData();
   closeGiftVoucherModal();
   renderAll();
-  showNotifyModal({ icon: emoji, title: 'Đã tặng phiếu quà!', html: `Phiếu "<b>${escapeHtml(title)}</b>" đã được lưu vào tab 🎫 Phiếu quà của ${p.name}.`, confetti: true });
+  showNotifyModal({ icon: emoji, title: 'Đã tặng phiếu quà!', html: `Phiếu "<b>${escapeHtml(title)}</b>" đã được lưu vào tab 🎫 Phiếu quà của ${escapeHtml(p.name)}.`, confetti: true });
 }
 
 // true = đang hiện TẤT CẢ phiếu đã dùng (kể cả >30 ngày), sau khi bấm "Xem thêm".
@@ -2265,10 +2295,11 @@ function saveTaskModal(){
   const p = activeProfile();
   if(editingTaskId){
     const t = p.tasks.find(x=>x.id===editingTaskId);
+    if(!t){ closeTaskModal(); alertItemGone(); return; }
     t.title = title; t.emoji = emoji; t.days = days;
     if(onceDate) t.onceDate = onceDate; else delete t.onceDate;
   } else {
-    const newTask = { id: uid(), title, emoji, days };
+    const newTask = { id: uid(), title, emoji, days, createdAt: Date.now() };
     if(onceDate) newTask.onceDate = onceDate;
     p.tasks.push(newTask);
   }
@@ -2326,6 +2357,7 @@ function saveTodoModal(){
   const p = activeProfile();
   if(editingTodoId){
     const t = p.todos.find(x=>x.id===editingTodoId);
+    if(!t){ closeTodoModal(); alertItemGone(); return; }
     t.title = title; t.emoji = emoji; t.days = days;
     if(onceDate) t.onceDate = onceDate; else delete t.onceDate;
   } else {
@@ -2377,6 +2409,7 @@ function saveClassModal(){
   p.extraClasses = p.extraClasses || [];
   if(editingClassId){
     const c = p.extraClasses.find(x=>x.id===editingClassId);
+    if(!c){ closeClassModal(); alertItemGone(); return; }
     c.title = title; c.emoji = emoji; c.days = days; c.startTime = startTime; c.endTime = endTime;
   } else {
     p.extraClasses.push({ id: uid(), title, emoji, days, startTime, endTime });
@@ -2417,6 +2450,7 @@ function saveRewardModal(){
   const p = activeProfile();
   if(editingRewardId){
     const r = p.rewards.find(x=>x.id===editingRewardId);
+    if(!r){ closeRewardModal(); alertItemGone(); return; }
     r.title = title; r.threshold = threshold; r.emoji = emoji;
   } else {
     p.rewards.push({ id: uid(), title, threshold, emoji });
@@ -2496,6 +2530,7 @@ function saveProfileModal(){
 
   if(editingProfileId){
     const p = getProfile(editingProfileId);
+    if(!p){ closeProfileModal(); alertItemGone(); return; }
     p.name = name; p.avatar = avatar;
   } else {
     const p = newProfile(name, avatar);

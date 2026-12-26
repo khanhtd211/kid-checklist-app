@@ -5,7 +5,22 @@
 
 ## Đã hoàn thành
 
-_(tính đến 23/12/2026)_
+_(tính đến 26/12/2026)_
+
+- **[26/12/2026] Thêm mốc huy hiệu to-do sau 100 ngày + rà lỗi toàn app (SW v103).**
+  Mốc mới: 150, 200, 250, 300, 365, 400, 500... 1000 ngày, sau đó cứ 100 ngày 1 mốc
+  (tới 4000). Màn hình chỉ hiện huy hiệu đã đạt + 3 mốc kế tiếp (`LOCKED_BADGES_SHOWN`).
+  Chuỗi ngày trước đây bị chặn ở 1000, đã nâng. Lỗi đã sửa:
+  - Sinh sao vô hạn: tick đủ → tiêu hết sao → bỏ tick → tick lại được +1. Giờ sao đã
+    tiêu thì không thu hồi, nên tick lại không được cộng nữa.
+  - Ngày nghỉ: mở lại app vẫn được cộng sao; ghi bài tập cũng cộng sao; bỏ đánh dấu
+    nhầm không trả lại sao; ngày đã dùng ❄️ không được hoàn ❄️; vẫn bị gửi nhắc nhở.
+  - ❄️ bị trừ dù không cứu được chuỗi (chưa có chuỗi, hoặc lỡ nhiều ngày hơn số ❄️).
+  - Thu hồi nhiều hơn số sao đang có: lịch sử ghi sai số, gộp nhiều máy tính lệch sao.
+  - Thống kê: việc "1 lần" không hiện/không tính thiếu mà dòng của nó nằm mãi; việc mới
+    thêm bị tính "thiếu" cho các ngày trước đó (thêm `createdAt` cho việc).
+  - Không sửa được nội dung bài tập quá hạn nếu không đổi ngày; form sửa bị treo khi mục
+    vừa bị xoá ở máy khác; tên có dấu nháy kép làm vỡ chú thích.
 
 - **[23/12/2026] Fix mất ❄️ oan + mất tick khi đồng bộ (SW v102).** Báo lỗi: Nhộng làm
   hết to-do hôm trước, app ghi đủ việc mà vẫn mất ❄️. Đã tái hiện bằng giả lập nhiều máy
