@@ -7,6 +7,18 @@
 
 _(tính đến 26/12/2026)_
 
+- **[26/12/2026] Hộp quà theo mốc chuỗi to-do (SW v104).** Mỗi mốc huy hiệu có 1 hộp: đạt
+  mốc thì bé tự bấm mở, sao + phiếu quà tự cộng (`openMilestoneGift()`), mỗi mốc 1 lần.
+  Bố/Mẹ sửa quà ở Cài đặt → 🎁 Hộp quà theo chuỗi To-do; chưa sửa thì dùng
+  `defaultMilestoneStars()` (100 ngày = 10 sao, 150 = 15, 365 = 50).
+  - Dữ liệu: `milestoneGifts` (quà đặt), `milestoneOpened` (đã mở). Mốc dưới 100 đạt từ
+    trước coi như đã thưởng tay, không mở lại được.
+  - id cố định `hm_<ngày>` / `vm_<ngày>` để 2 máy cùng mở vẫn chỉ cộng 1 lần khi gộp.
+  - Hình ở `img/gift/` (gỗ, bạc, vàng, tím hoàng gia), không precache trong `sw.js`.
+- **[26/12/2026] Mẫu thú cưng — CHỜ USER DUYỆT, chưa đưa vào app.** Rồng + kỳ lân, 6 giai
+  đoạn (0/7/30/100/200/365 ngày): `thiet-ke/mau-thu-cung.png`. Yêu cầu của user: không
+  thành game làm bé mất tập trung. Prompt gen hình: `thiet-ke/PROMPTS.md`.
+
 - **[26/12/2026] Thêm mốc huy hiệu to-do sau 100 ngày + rà lỗi toàn app (SW v103).**
   Mốc mới: 150, 200, 250, 300, 365, 400, 500... 1000 ngày, sau đó cứ 100 ngày 1 mốc
   (tới 4000). Màn hình chỉ hiện huy hiệu đã đạt + 3 mốc kế tiếp (`LOCKED_BADGES_SHOWN`).

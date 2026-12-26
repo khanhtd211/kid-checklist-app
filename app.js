@@ -149,6 +149,9 @@ function newProfile(name, avatar){
     todoCompleteDays: {},   // { 'YYYY-MM-DD': true|false } -> chốt lại NGAY khi ngày đó có
                              // tương tác, để sau này sửa/xoá to-do không làm đổi lại kết quả
                              // của các ngày cũ (tránh tính streak sai hồi tố)
+    milestoneGifts: {},     // { '100': { stars, title, emoji } } quà Bố/Mẹ đặt cho từng mốc,
+                             // chưa đặt thì dùng defaultMilestoneStars()
+    milestoneOpened: {},    // { '100': 1 } -> hộp quà của mốc đã mở, xem openMilestoneGift()
     todoBadges: [],         // [3, 7, 14, ...] mốc chuỗi ngày đã mở khoá, không liên quan sao
     vouchers: [],           // [{ id, title, emoji, cost, status:'unused'|'used', redeemedAt, usedAt }]
     homework: [],           // bài tập về nhà: [{ id, subject, title, dueDate:'YYYY-MM-DD',
@@ -230,6 +233,13 @@ if(typeof appData.parentPin === 'undefined') appData.parentPin = null;
   if(!p.todoLogs || typeof p.todoLogs !== 'object') p.todoLogs = {};
   if(!p.todoCompleteDays || typeof p.todoCompleteDays !== 'object') p.todoCompleteDays = {};
   if(!Array.isArray(p.todoBadges)) p.todoBadges = [];
+  if(!isPlainObj(p.milestoneGifts)) p.milestoneGifts = {};
+  if(!isPlainObj(p.milestoneOpened)){
+    // Lần đầu có tính năng hộp quà: các mốc DƯỚI 100 ngày đã đạt trước đó coi như Bố/Mẹ
+    // đã thưởng tay rồi, không cho mở lại để nhận sao lần nữa.
+    p.milestoneOpened = {};
+    p.todoBadges.filter(n => n < 100).forEach(n=>{ p.milestoneOpened[n] = 1; });
+  }
   if(!Array.isArray(p.homework)) p.homework = [];
   if(!p.dayOffDates || typeof p.dayOffDates !== 'object') p.dayOffDates = {};
   if(typeof p.streakFreezes !== 'number' || p.streakFreezes < 0) p.streakFreezes = 0;
@@ -573,14 +583,163 @@ function checkTodoBadges(p, streak){
     newlyUnlocked.forEach(b => p.todoBadges.push(b.days));
     saveAppData();
     const b = newlyUnlocked[newlyUnlocked.length - 1];
-    const next = TODO_STREAK_BADGES.find(x => x.days > b.days);
-    showNotifyModal({
-      icon: b.emoji,
-      title: 'Mở khoá huy hiệu mới!',
-      html: `${escapeHtml(p.name)} đã giữ chuỗi <b>${b.days} ngày</b> làm hết to-do!<br><span style="font-size:13px;color:var(--muted)">${b.emoji} ${escapeHtml(b.title)}${next ? `<br>Mốc tiếp theo: ${next.emoji} ${next.days} ngày` : ''}</span>`,
-      confetti: true,
-    });
+    showGiftBoxModal(b.days);
   }
+}
+
+/* ---------- Hộp quà theo mốc chuỗi to-do ---------- */
+// Mỗi mốc huy hiệu có 1 hộp quà: Bố/Mẹ đặt sẵn sao + phiếu quà ở Cài đặt, bé tự bấm mở khi
+// đạt mốc. Mỗi mốc chỉ nhận 1 lần (milestoneOpened), đứt chuỗi rồi đạt lại không có thêm.
+function defaultMilestoneStars(days){
+  if(days === 365) return 50;
+  if(days < 100) return { 3:1, 7:2, 14:3, 30:5, 60:7 }[days] || 1;
+  return Math.min(100, Math.round(days / 10));
+}
+function milestoneGift(p, days){
+  const g = (p.milestoneGifts || {})[days];
+  return g ? { stars: g.stars || 0, title: g.title || '', emoji: g.emoji || '🎁' }
+           : { stars: defaultMilestoneStars(days), title: '', emoji: '🎁' };
+}
+function giftBoxImg(days, open){
+  const kind = days >= 365 ? 'royal' : (days >= 100 ? 'gold' : (days >= 30 ? 'silver' : 'wood'));
+  return `img/gift/${kind}-${open ? 'open' : 'closed'}.webp`;
+}
+// Các hộp đã đạt mốc nhưng chưa mở, mốc nhỏ trước.
+function readyGiftDays(p){
+  return TODO_STREAK_BADGES.map(b=>b.days)
+    .filter(n => (p.todoBadges || []).includes(n) && !(p.milestoneOpened || {})[n]);
+}
+// Cộng quà của 1 mốc. id cố định theo mốc ('hm_100', 'vm_100') để 2 máy cùng mở lúc mất mạng
+// thì khi gộp vẫn chỉ được cộng 1 lần (xem mergeAppData). Trả về quà, hoặc null nếu không mở được.
+function openMilestoneGift(days){
+  const p = activeProfile();
+  if(!readyGiftDays(p).includes(days)) return null;
+  const g = milestoneGift(p, days);
+  p.milestoneOpened[days] = 1;
+  if(g.stars > 0){
+    p.stars += g.stars;
+    addStarHistory(p, { id:'hm_'+days, type:'gift', dateKey: todayKey(), amount: g.stars, reason: `Hộp quà ${days} ngày to-do`, emoji:'🎁' });
+  }
+  if(g.title){
+    p.vouchers = p.vouchers || [];
+    p.vouchers.unshift({ id:'vm_'+days, title: g.title, emoji: g.emoji, cost: 0, status:'unused', redeemedAt: Date.now(), usedAt: null });
+  }
+  saveAppData();
+  return g;
+}
+
+let giftBoxDays = null, giftBoxOpening = false;
+function showGiftBoxModal(days){
+  const b = TODO_STREAK_BADGES.find(x => x.days === days);
+  if(!b) return;
+  giftBoxDays = days; giftBoxOpening = false;
+  new Image().src = giftBoxImg(days, true); // tải trước hình hộp mở để lúc bấm không bị trống
+  const img = document.getElementById('giftBoxImg');
+  img.src = giftBoxImg(days, false);
+  img.className = 'gift-box-img ready';
+  document.getElementById('giftBoxTitle').textContent = `Chuỗi ${days} ngày! ${b.emoji}`;
+  document.getElementById('giftBoxMsg').innerHTML = `${escapeHtml(activeProfile().name)} nhận huy hiệu <b>${escapeHtml(b.title)}</b> và một hộp quà.`;
+  document.getElementById('giftBoxOpenBtn').style.display = '';
+  document.getElementById('giftBoxCloseBtn').textContent = 'Để sau';
+  document.getElementById('giftBoxModal').classList.add('open');
+}
+function closeGiftBoxModal(){
+  document.getElementById('giftBoxModal').classList.remove('open');
+  giftBoxDays = null;
+}
+function tapGiftBox(){
+  if(giftBoxDays === null || giftBoxOpening) return;
+  const days = giftBoxDays;
+  if(!readyGiftDays(activeProfile()).includes(days)) return;
+  giftBoxOpening = true;
+  document.getElementById('giftBoxImg').className = 'gift-box-img shaking';
+  document.getElementById('giftBoxOpenBtn').style.display = 'none';
+  setTimeout(()=> revealGiftBox(days), 700);
+}
+function revealGiftBox(days){
+  if(giftBoxDays !== days) return; // bé đã đóng bảng giữa chừng: hộp vẫn còn nguyên, mở lại sau
+  const g = openMilestoneGift(days);
+  if(!g){ closeGiftBoxModal(); renderAll(); return; } // vừa được mở ở máy khác
+  const p = activeProfile();
+  const img = document.getElementById('giftBoxImg');
+  img.src = giftBoxImg(days, true);
+  img.className = 'gift-box-img opened';
+  const next = TODO_STREAK_BADGES.find(x => x.days > days);
+  document.getElementById('giftBoxTitle').textContent = 'Quà của con đây!';
+  document.getElementById('giftBoxMsg').innerHTML =
+    (g.stars > 0 ? `<div class="gift-line">+${g.stars} ⭐</div>` : '') +
+    (g.title ? `<div class="gift-line">${g.emoji} ${escapeHtml(g.title)}</div><div class="gift-note">Phiếu đã lưu vào tab 🎫 Phiếu quà</div>` : '') +
+    `<div class="gift-note">Tổng: ${p.stars} sao${next ? ` · Hộp tiếp theo: ${next.days} ngày` : ''}</div>`;
+  document.getElementById('giftBoxCloseBtn').textContent = 'Tuyệt vời!';
+  spawnConfetti();
+  renderAll();
+}
+// Khung hộp quà ở trang To-do: ưu tiên hộp đang chờ mở, không thì hộp của mốc kế tiếp.
+function renderGiftFeature(p, streak){
+  const el = document.getElementById('giftFeature');
+  if(!el) return;
+  const ready = readyGiftDays(p);
+  if(ready.length){
+    el.className = 'gift-feature ready';
+    el.innerHTML = `<img src="${giftBoxImg(ready[0], false)}" alt="Hộp quà">
+      <div class="gift-feature-info"><div class="gift-feature-title">Hộp quà ${ready[0]} ngày</div>
+      <button type="button" class="gift-open-btn" id="giftFeatureBtn">Mở quà</button></div>`;
+    const btn = document.getElementById('giftFeatureBtn');
+    if(btn) btn.addEventListener('click', ()=> showGiftBoxModal(ready[0]));
+    return;
+  }
+  // Hộp kế tiếp = mốc CHƯA mở đầu tiên lớn hơn chuỗi hiện tại. Đứt chuỗi thì các mốc đã mở
+  // không còn quà, nên bỏ qua để không hứa nhầm với bé.
+  const next = TODO_STREAK_BADGES.find(b => streak < b.days && !(p.milestoneOpened || {})[b.days]);
+  if(!next){ el.className = 'gift-feature'; el.innerHTML = ''; return; }
+  const pct = Math.round(streak / next.days * 100);
+  el.className = 'gift-feature';
+  el.innerHTML = `<img src="${giftBoxImg(next.days, false)}" alt="Hộp quà">
+    <div class="gift-feature-info"><div class="gift-feature-title">Hộp quà ${next.days} ngày</div>
+    <div class="gift-feature-sub">Còn <b>${next.days - streak} ngày</b> nữa</div>
+    <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div></div>`;
+}
+
+/* ---------- Cài đặt hộp quà (Bố/Mẹ) ---------- */
+const MILESTONE_SETTINGS_SHOWN = 5;
+function milestoneGiftLabel(g){
+  return [g.stars > 0 ? `${g.stars} ⭐` : '', g.title ? `${g.emoji} ${escapeHtml(g.title)}` : ''].filter(Boolean).join(' + ');
+}
+function renderMilestoneSettings(p){
+  const el = document.getElementById('settingsMilestoneList');
+  if(!el) return;
+  const list = TODO_STREAK_BADGES.filter(b => !(p.milestoneOpened || {})[b.days]).slice(0, MILESTONE_SETTINGS_SHOWN);
+  el.innerHTML = list.map(b=>`
+    <div class="list-item">
+      <img class="gift-thumb" src="${giftBoxImg(b.days, false)}" alt="">
+      <div class="info"><div class="t">${b.days} ngày</div><div class="s">${milestoneGiftLabel(milestoneGift(p, b.days))}</div></div>
+      <button class="icon-btn" onclick="openMilestoneModal(${b.days})">✏️</button>
+    </div>`).join('');
+}
+let editingMilestoneDays = null;
+function openMilestoneModal(days){
+  editingMilestoneDays = days;
+  const g = milestoneGift(activeProfile(), days);
+  document.getElementById('milestoneModalTitle').textContent = `Hộp quà ${days} ngày`;
+  document.getElementById('milestoneStarsInput').value = g.stars;
+  document.getElementById('milestoneTitleInput').value = g.title;
+  renderEmojiPicker('milestoneEmojiPicker', 'reward', g.emoji, 'milestoneEmojiInput');
+  document.getElementById('milestoneEmojiInput').value = g.emoji;
+  document.getElementById('milestoneModal').classList.add('open');
+}
+function closeMilestoneModal(){ document.getElementById('milestoneModal').classList.remove('open'); }
+function saveMilestoneModal(){
+  const raw = document.getElementById('milestoneStarsInput').value.trim() || '0';
+  if(!/^\d{1,3}$/.test(raw)){ alert('Nhập số sao từ 0 đến 999 nhé!'); return; }
+  const stars = parseInt(raw, 10);
+  const title = document.getElementById('milestoneTitleInput').value.trim();
+  if(!stars && !title){ alert('Hộp quà cần có sao hoặc một phiếu quà nhé!'); return; }
+  const p = activeProfile();
+  if((p.milestoneOpened || {})[editingMilestoneDays]){ closeMilestoneModal(); alert('Bé vừa mở hộp quà này rồi, không sửa được nữa.'); renderAll(); return; }
+  p.milestoneGifts[editingMilestoneDays] = { stars, title, emoji: document.getElementById('milestoneEmojiInput').value || '🎁' };
+  saveAppData();
+  closeMilestoneModal();
+  renderAll();
 }
 function renderTodoBadges(p, streak){
   const el = document.getElementById('todoBadgeList');
@@ -611,23 +770,7 @@ function renderTodoBadges(p, streak){
     freezeEl.style.display = count > 0 ? 'inline-flex' : 'none';
   }
 
-  const hintEl = document.getElementById('todoBadgeHint');
-  if(hintEl){
-    // Cố ý tính mốc kế tiếp theo STREAK HIỆN TẠI (không phải theo p.todoBadges đã
-    // mở khoá vĩnh viễn) — huy hiệu là thành tích giữ mãi mãi, nhưng lời động viên
-    // phải phản ánh đúng tiến độ streak thật. Nếu không, streak bị đứt về 0 sau khi
-    // đã từng đạt mốc 7/14 ngày sẽ khiến hint nhảy thẳng lên mốc kế tiếp CHƯA từng
-    // đạt (VD 14 ngày) thay vì quay về đúng mốc thấp nhất (3 ngày) như streak thật.
-    const next = TODO_STREAK_BADGES.find(b => streak < b.days);
-    if(next){
-      const remain = next.days - streak;
-      hintEl.textContent = remain > 0
-        ? `Cố lên nào! Chỉ còn ${remain} ngày nữa là đạt mốc ${next.days} ngày, sẽ có phần quà bí mật từ Ba Mẹ đó nhé! 🎁`
-        : `Sắp mở khoá huy hiệu ${next.emoji} ${next.title} rồi, cố lên nào! 🎁`;
-    } else {
-      hintEl.textContent = `Bé đã mở khoá hết tất cả huy hiệu, quá xuất sắc luôn! 👑✨`;
-    }
-  }
+  renderGiftFeature(p, streak);
 }
 function nextReward(p){
   p = p || activeProfile();
@@ -1532,6 +1675,8 @@ function renderSettings(){
       <button class="icon-btn danger" onclick="deleteReward('${r.id}')">🗑️</button>
     </div>
   `).join('') || `<div class="empty-state">Chưa có mốc thưởng nào.</div>`;
+
+  renderMilestoneSettings(p);
 
   // Số đếm hiện ngay trên tiêu đề card (kể cả khi đang gập lại) — để Bố/Mẹ biết
   // có bao nhiêu mục mà không cần mở card ra xem.
@@ -3534,6 +3679,11 @@ document.addEventListener('DOMContentLoaded', ()=>{
   document.getElementById('rewardSaveBtn').addEventListener('click', saveRewardModal);
   document.getElementById('profileCancelBtn').addEventListener('click', closeProfileModal);
   document.getElementById('profileSaveBtn').addEventListener('click', saveProfileModal);
+  document.getElementById('giftBoxImg').addEventListener('click', tapGiftBox);
+  document.getElementById('giftBoxOpenBtn').addEventListener('click', tapGiftBox);
+  document.getElementById('giftBoxCloseBtn').addEventListener('click', closeGiftBoxModal);
+  document.getElementById('milestoneCancelBtn').addEventListener('click', closeMilestoneModal);
+  document.getElementById('milestoneSaveBtn').addEventListener('click', saveMilestoneModal);
   document.getElementById('celebrateCloseBtn').addEventListener('click', ()=>{
     document.getElementById('celebrateModal').classList.remove('open');
   });

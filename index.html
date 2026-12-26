@@ -127,14 +127,14 @@
       <div class="progress-track"><div class="progress-fill todo-fill" id="todoProgressFill" style="width:0%"></div></div>
     </div>
 
-    <div class="todo-hint">💡 Đây là việc bé nên làm, không bắt buộc và không tính vào sao thưởng. Làm đều mỗi ngày để giữ chuỗi 🔥 và mở khoá huy hiệu nhé!</div>
+    <div class="todo-hint">💡 Đây là việc bé nên làm, không bắt buộc và không tính vào sao thưởng. Làm đều mỗi ngày để giữ chuỗi 🔥 và mở hộp quà nhé!</div>
 
     <div id="todoList"></div>
 
     <div class="card">
-      <div class="section-title">🏅 Huy hiệu chăm chỉ</div>
+      <div class="section-title">🏅 Quà và huy hiệu chăm chỉ</div>
+      <div class="gift-feature" id="giftFeature"></div>
       <div class="todo-badge-grid" id="todoBadgeList"></div>
-      <div class="todo-badge-hint" id="todoBadgeHint"></div>
     </div>
 
     <div class="card">
@@ -287,6 +287,17 @@
       <div class="card-body">
         <div id="settingsClassList"></div>
         <button class="add-btn" id="addClassBtn" style="background:#8a63d2">+ Thêm lịch học</button>
+      </div>
+    </div>
+
+    <div class="card collapsible" id="cardMilestoneList">
+      <div class="card-header" onclick="toggleSettingsCard('cardMilestoneList')">
+        <div class="section-title" style="margin:0">🎁 Hộp quà theo chuỗi To-do</div>
+        <span class="card-chevron">▾</span>
+      </div>
+      <div class="card-body">
+        <p class="modal-hint" style="margin-top:0">Quà tự cộng khi bé mở hộp, Bố/Mẹ không cần tặng tay. Bé không thấy bên trong có gì cho tới lúc mở.</p>
+        <div id="settingsMilestoneList"></div>
       </div>
     </div>
 
@@ -690,6 +701,43 @@
     <p id="celebrateMsg" style="font-size:16px;line-height:1.6"></p>
     <div class="sheet-actions">
       <button class="btn-primary" id="celebrateCloseBtn" style="width:100%">Tuyệt vời!</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hộp quà theo mốc: bé bấm vào hộp để mở -->
+<div class="overlay" id="giftBoxModal">
+  <div class="sheet" style="text-align:center">
+    <img class="gift-box-img" id="giftBoxImg" alt="Hộp quà">
+    <h3 id="giftBoxTitle"></h3>
+    <div id="giftBoxMsg" class="gift-box-msg"></div>
+    <div class="sheet-actions">
+      <button class="btn-secondary" id="giftBoxCloseBtn">Để sau</button>
+      <button class="btn-primary" id="giftBoxOpenBtn">Mở quà</button>
+    </div>
+  </div>
+</div>
+
+<!-- Cài đặt quà cho 1 mốc (Bố/Mẹ) -->
+<div class="overlay" id="milestoneModal">
+  <div class="sheet">
+    <h3 id="milestoneModalTitle"></h3>
+    <div class="field">
+      <label>Số sao thưởng ⭐</label>
+      <input type="text" inputmode="numeric" id="milestoneStarsInput" placeholder="VD: 10">
+    </div>
+    <div class="field">
+      <label>Phiếu quà kèm theo (không bắt buộc)</label>
+      <input type="text" id="milestoneTitleInput" placeholder="VD: Đi công viên">
+    </div>
+    <div class="field">
+      <label>Biểu tượng phiếu quà</label>
+      <div class="emoji-picker" id="milestoneEmojiPicker"></div>
+      <input type="hidden" id="milestoneEmojiInput">
+    </div>
+    <div class="sheet-actions">
+      <button class="btn-secondary" id="milestoneCancelBtn">Huỷ</button>
+      <button class="btn-primary" id="milestoneSaveBtn">Lưu</button>
     </div>
   </div>
 </div>

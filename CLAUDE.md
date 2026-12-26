@@ -49,6 +49,8 @@ sw.js                          Service worker — nhớ bump CACHE_NAME mỗi kh
                                 core files (xem mục Quy ước bên dưới)
 manifest.json                  PWA manifest (tên app, icon, theme color...)
 icons/                         Icon app (icon-192, icon-512, apple-touch-icon)
+img/gift/                      Hình hộp quà theo mốc to-do (webp, không precache)
+thiet-ke/                      Bảng hình gốc, prompt gen, mẫu chờ duyệt (app không dùng)
 
 .github/workflows/
   send-reminders.yml           Cron: gọi .github/scripts/send-reminders.js
